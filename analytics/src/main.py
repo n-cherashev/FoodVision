@@ -148,7 +148,8 @@ def get_restaurant_status_endpoint():
 @app.get("/api/video/info")
 def get_video_info():
     """Return info about the active video file."""
-    p = Path(settings.VIDEO_PATH)
+    from video_processing import VIDEO_PATH as current_path
+    p = Path(current_path)
     return {
         "filename": p.name,
         "path": str(p),
