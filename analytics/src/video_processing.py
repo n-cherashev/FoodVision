@@ -45,6 +45,8 @@ _latest_restaurant_status = {
     "seated_guests": 0,
     "total_capacity": 0,
     "capacity_rate": 0.0,
+    "staff_at_tables": 0,
+    "alerts_count": 0,
     "video_time": 0.0,
     "video_time_formatted": "00:00",
     "tables": [],
@@ -184,10 +186,13 @@ def _process_video(processor):
             video_frame_data = encode_frame(frame)
 
             # 2. Render dashboard panel separately
+            table_services = stats.get("table_services", {})
+            dashboard.tables = list(processor.tables)
             dashboard.update(
                 table_counts=stats["table_counts"],
                 seated_guests=stats["seated_guests"],
                 occupancy_seconds=stats["occupancy_seconds"],
+                table_services=table_services,
             )
             panel = dashboard.render(height=frame.shape[0])
             dashboard_frame_data = encode_frame(panel)
@@ -200,15 +205,31 @@ def _process_video(processor):
             table_statuses = []
             total_capacity = 0
             occupied_count = 0
+            alerts_count = 0
             for t in processor.tables:
                 tid = t["id"]
                 tmax = t["max"]
                 total_capacity += tmax
                 count = stats["table_counts"].get(tid, 0)
-                is_occ = count > 0
-                if is_occ:
+                svc = table_services.get(tid, {})
+                service_state = svc.get(
+                    "service_state", "dining" if count > 0 else "available"
+                )
+                is_occ = count > 0 or service_state in (
+                    "waiting_service",
+                    "alert_overdue",
+                    "serviced",
+                    "dining",
+                )
+                if count > 0:
                     occupied_count += 1
+                if service_state == "alert_overdue":
+                    alerts_count += 1
                 occ_sec = stats["occupancy_seconds"].get(tid)
+                waiting_sec = float(svc.get("waiting_seconds", 0.0))
+                first_contact_sec = svc.get("first_contact_seconds")
+                needs_cleaning_sec = float(svc.get("needs_cleaning_seconds", 0.0))
+                cleaning_sec = float(svc.get("cleaning_seconds", 0.0))
                 table_statuses.append({
                     "id": tid,
                     "name": tid,
@@ -217,6 +238,18 @@ def _process_video(processor):
                     "state": "occupied" if is_occ else "available",
                     "occupancy_seconds": round(occ_sec, 1) if occ_sec is not None else None,
                     "occupancy_formatted": _format_duration(occ_sec) if occ_sec is not None else "СВОБОДЕН",
+                    "service_state": service_state,
+                    "waiting_seconds": round(waiting_sec, 1),
+                    "waiting_formatted": _format_duration(waiting_sec),
+                    "first_contact_seconds": round(first_contact_sec, 1) if first_contact_sec is not None else None,
+                    "first_contact_formatted": _format_duration(first_contact_sec) if first_contact_sec is not None else None,
+                    "sla_violated": bool(svc.get("sla_violated", False)),
+                    "staff_visits_count": int(svc.get("staff_visits_count", 0)),
+                    "staff_at_table": bool(svc.get("staff_at_table", False)),
+                    "dishes_detected": bool(svc.get("dishes_detected", False)),
+                    "pre_existing_service": bool(svc.get("pre_existing_service", False)),
+                    "needs_cleaning_seconds": round(needs_cleaning_sec, 1),
+                    "cleaning_seconds": round(cleaning_sec, 1),
                 })
 
             total_tables = len(processor.tables)
@@ -231,6 +264,8 @@ def _process_video(processor):
                     "seated_guests": stats["seated_guests"],
                     "total_capacity": total_capacity,
                     "capacity_rate": cap_rate,
+                    "staff_at_tables": int(stats.get("staff_at_tables", 0)),
+                    "alerts_count": alerts_count,
                     "video_time": round(video_time, 1),
                     "video_time_formatted": _format_duration(video_time),
                     "tables": table_statuses,

@@ -38,6 +38,15 @@ export interface DetectedTable {
 
 export type PolygonPoint = [number, number];
 
+export type TableServiceState =
+  | "available"
+  | "waiting_service"
+  | "alert_overdue"
+  | "serviced"
+  | "dining"
+  | "needs_cleaning"
+  | "cleaning";
+
 export interface RestaurantTableStatus {
   id: string;
   name: string;
@@ -46,6 +55,18 @@ export interface RestaurantTableStatus {
   state: "occupied" | "available";
   occupancy_seconds: number | null;
   occupancy_formatted: string;
+  service_state: TableServiceState;
+  waiting_seconds: number;
+  waiting_formatted: string;
+  first_contact_seconds: number | null;
+  first_contact_formatted: string | null;
+  sla_violated: boolean;
+  staff_visits_count: number;
+  staff_at_table: boolean;
+  dishes_detected: boolean;
+  pre_existing_service: boolean;
+  needs_cleaning_seconds: number;
+  cleaning_seconds: number;
 }
 
 export interface RestaurantStatus {
@@ -55,6 +76,8 @@ export interface RestaurantStatus {
   seated_guests: number;
   total_capacity: number;
   capacity_rate: number;
+  staff_at_tables?: number;
+  alerts_count?: number;
   video_time: number;
   video_time_formatted: string;
   tables: RestaurantTableStatus[];

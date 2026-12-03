@@ -15,17 +15,40 @@ custom font sizes do not overlap.
 import cv2
 import numpy as np
 
-# BGR colors (see hex values for the intended design colors)
-_BG = (39, 24, 17)          # #111827 dark navy
-_GREEN = (153, 211, 52)     # #34D399 free tables + progress bar
-_RED = (113, 113, 248)      # #F87171 occupied tables
-_GRAY = (219, 213, 209)     # #D1D5DB secondary text and labels
-_PRIMARY = (251, 250, 249)  # near-white, important numbers
-_TRACK = (81, 65, 55)       # #374151 progress track + separators
-_BLUE = (250, 165, 96)      # #60A5FA seated-guests progress bar
+# BGR colors (RESTOVISION dark theme + semantic service state colors)
+_BG = (36, 31, 30)          # #1E1F24 dark background
+_GREEN = (94, 197, 34)      # #22C55E available
+_AMBER = (0, 173, 233)      # #E9AD00 waiting_service / accent
+_RED = (68, 68, 239)        # #EF4444 alert_overdue
+_BLUE = (248, 189, 56)      # #38BDF8 serviced / dining
+_ORANGE = (22, 115, 249)    # #F97316 needs_cleaning
+_PURPLE = (247, 85, 168)    # #A855F7 cleaning
+_GRAY = (180, 184, 192)     # secondary text and labels
+_PRIMARY = (245, 246, 248)  # near-white, important numbers
+_TRACK = (56, 52, 50)       # progress track + separators
+
+_STATE_BGR = {
+    "available": _GREEN,
+    "waiting_service": _AMBER,
+    "alert_overdue": _RED,
+    "serviced": _BLUE,
+    "dining": _BLUE,
+    "needs_cleaning": _ORANGE,
+    "cleaning": _PURPLE,
+}
+
+_STATE_SHORT = {
+    "available": "FREE",
+    "waiting_service": "WAIT",
+    "alert_overdue": "SLA!",
+    "serviced": "SERV",
+    "dining": "DINE",
+    "needs_cleaning": "DIRTY",
+    "cleaning": "CLEAN",
+}
 
 _PAD = 15
-_TITLE = "RESTAURANT ANALYSIS"
+_TITLE = "RESTOVISION"
 
 
 def _format_duration(seconds: float) -> str:
@@ -121,6 +144,7 @@ class RestaurantDashboard:
             table["id"]: None for table in self.tables
         }
         self._table_counts: dict[str, int] = {}
+        self._table_services: dict[str, dict] = {}
         self._seated_guests = 0
 
     def update(
@@ -128,11 +152,13 @@ class RestaurantDashboard:
         table_counts: dict[str, int],
         seated_guests: int,
         occupancy_seconds: dict[str, float | None],
+        table_services: dict[str, dict] | None = None,
     ) -> None:
         """Store this frame's statistics; timer values come from the pipeline."""
         self._table_counts = dict(table_counts)
         self._seated_guests = seated_guests
         self._occupancy_seconds = dict(occupancy_seconds)
+        self._table_services = dict(table_services or {})
 
     def render(self, height: int) -> np.ndarray:
         """Draw the dashboard panel with the given height and return it."""
@@ -179,25 +205,34 @@ class RestaurantDashboard:
             baseline = top + int(row_h * 0.72)
             tid = table["id"]
             count = self._table_counts.get(tid, 0)
-            is_occupied = count > 0
-            color = _RED if is_occupied else _GREEN
+            svc = self._table_services.get(tid, {})
+            service_state = svc.get("service_state", "dining" if count > 0 else "available")
+            visits = svc.get("staff_visits_count", 0)
+            color = _STATE_BGR.get(service_state, _RED if count > 0 else _GREEN)
+            short_tag = _STATE_SHORT.get(service_state, "FREE")
 
             cv2.circle(panel, (pad + 4, top + row_h // 2), 3, color, -1)
             self._text(panel, tid, id_x, baseline, self.table_id_scale, _PRIMARY, self.table_id_thickness)
 
-            if is_occupied:
-                self._text(
-                    panel, f"{count}/{table['max']}", count_x, baseline,
-                    self.table_count_scale, _RED, self.table_count_thickness,
-                )
+            status_label = f"{count}/{table['max']} {short_tag} v:{visits}" if (count > 0 or service_state != "available") else "FREE"
+            self._text(
+                panel, status_label, count_x, baseline,
+                self.table_count_scale, color, self.table_count_thickness,
+            )
+
+            if service_state in ("waiting_service", "alert_overdue"):
+                timer_text = _format_duration(svc.get("waiting_seconds", 0.0))
+                self._right_text(panel, timer_text, baseline, self.timer_scale, color, self.timer_thickness)
+            elif service_state == "needs_cleaning":
+                timer_text = _format_duration(svc.get("needs_cleaning_seconds", 0.0))
+                self._right_text(panel, timer_text, baseline, self.timer_scale, color, self.timer_thickness)
+            elif service_state == "cleaning":
+                timer_text = _format_duration(svc.get("cleaning_seconds", 0.0))
+                self._right_text(panel, timer_text, baseline, self.timer_scale, color, self.timer_thickness)
+            elif count > 0:
                 self._right_text(
                     panel, self._duration_text(tid), baseline,
-                    self.timer_scale, _RED, self.timer_thickness,
-                )
-            else:
-                self._text(
-                    panel, "FREE", count_x, baseline,
-                    self.table_count_scale, _GREEN, self.table_count_thickness,
+                    self.timer_scale, color, self.timer_thickness,
                 )
 
         return panel

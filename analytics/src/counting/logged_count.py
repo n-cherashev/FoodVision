@@ -119,6 +119,11 @@ class LoggedCount:
         self._candidate = None
         self._candidate_since = None
 
+    def reset(self) -> None:
+        """Reset stabilized count and pending history for a new video run."""
+        self.stable = 0
+        self._reset_state()
+
     def _reset_state(self):
         self._clear_candidate()
         self._empty_since = None

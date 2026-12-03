@@ -1,4 +1,4 @@
-"""Per-frame video processing: detection, filtering, counting, drawing."""
+"""Per-frame video processing: detection, filtering, counting, service state, drawing."""
 
 import time
 import cv2
@@ -8,9 +8,25 @@ from ultralytics import YOLO
 
 from config import settings
 from counting.logged_count import LoggedCount
-from database.repository import load_active_zones, sync_table_state
+from database.repository import (
+    load_active_zones,
+    sync_session_service_metrics,
+    sync_table_state,
+)
 from filters.standing_filter import StandingFilter
+from services.dish_detector import DishDetector
 from services.occupancy_service import OccupancyService
+from services.table_state_machine import TableServiceStateMachine
+
+_STATE_COLORS: dict[str, sv.Color] = {
+    "available": sv.Color(34, 197, 94),       # #22C55E
+    "waiting_service": sv.Color(233, 173, 0), # #E9AD00
+    "alert_overdue": sv.Color(239, 68, 68),   # #EF4444
+    "serviced": sv.Color(56, 189, 248),       # #38BDF8
+    "dining": sv.Color(56, 189, 248),         # #38BDF8
+    "needs_cleaning": sv.Color(249, 115, 22), # #F97316
+    "cleaning": sv.Color(168, 85, 247),       # #A855F7
+}
 
 
 def _make_zone(polygon_points, triggering_anchors=(sv.Position.CENTER,)):
@@ -18,6 +34,20 @@ def _make_zone(polygon_points, triggering_anchors=(sv.Position.CENTER,)):
         polygon=np.array(polygon_points, dtype=np.int32),
         triggering_anchors=triggering_anchors,
     )
+
+
+def expand_polygon(polygon: list | np.ndarray, buffer_px: float) -> np.ndarray:
+    """Expand a polygon radially outward from its centroid by ``buffer_px`` pixels."""
+    pts = np.array(polygon, dtype=np.float64)
+    if len(pts) == 0 or buffer_px <= 0:
+        return pts.astype(np.int32)
+    centroid = pts.mean(axis=0)
+    deltas = pts - centroid
+    norms = np.hypot(deltas[:, 0], deltas[:, 1])
+    safe_norms = np.where(norms > 1e-6, norms, 1.0)
+    unit = deltas / safe_norms[:, None]
+    expanded = np.maximum(pts + unit * float(buffer_px), 0.0)
+    return np.round(expanded).astype(np.int32)
 
 
 def filter_containment(detections: sv.Detections, ios_thresh: float = 0.50) -> sv.Detections:
@@ -52,25 +82,37 @@ def filter_containment(detections: sv.Detections, ios_thresh: float = 0.50) -> s
 class VideoProcessor:
     """Process individual frames of the restaurant video.
 
-    Owns the YOLO model and the frame-processing dependencies (regions,
-    annotators, ``StandingFilter``, one ``LoggedCount`` per table) and
-    delegates occupancy-session updates to ``OccupancyService``. Standing
-    people are removed from counting only; the original detections are
-    always drawn.
+    Owns the YOLO pose model, dish detector, ``StandingFilter``, per-table
+    ``LoggedCount`` stabilizers, ``TableServiceStateMachine`` instances, and
+    ``OccupancyService``.
     """
 
-    def __init__(self):
+    def __init__(self, dish_detector: DishDetector | None = None):
         self.model = YOLO(settings.MODEL_PATH)
+        self.dish_detector = dish_detector if dish_detector is not None else DishDetector()
         self.conf = settings.CONF
         self.iou = settings.IOU
         self.imgsz = settings.IMGSZ
 
         self.blur_annotator = sv.BlurAnnotator(kernel_size=12)
         self.corner_annotator = sv.BoxCornerAnnotator(color=sv.Color.WHITE)
+        self.passerby_annotator = sv.BoxCornerAnnotator(color=sv.Color(156, 163, 175))
+        self.staff_box_annotator = sv.BoxAnnotator(color=sv.Color(233, 173, 0), thickness=2)
+        self.staff_label_annotator = sv.LabelAnnotator(
+            color=sv.Color(233, 173, 0),
+            text_color=sv.Color(30, 31, 36),
+            text_scale=0.48,
+            text_thickness=1,
+            text_padding=4,
+        )
         self.standing_filter = StandingFilter(max_seated_ratio=0.55)
 
         self._last_synced_counts: dict[str, int] = {}
+        self._last_synced_states: dict[str, str] = {}
         self._last_sync_time: float = 0.0
+        self._run_start_video_time: float | None = None
+        self._last_dish_check_time: float | None = None
+        self._last_dishes_by_table: dict[str, bool] = {}
 
         self.reload_zones()
 
@@ -86,19 +128,40 @@ class VideoProcessor:
         self.zones = []
         for config in zones_config:
             poly = np.array(config["counting_polygon"], dtype=np.int32)
-            centroid = (float(poly[:, 0].mean()), float(poly[:, 1].mean())) if len(poly) > 0 else (0.0, 0.0)
+            centroid = (
+                (float(poly[:, 0].mean()), float(poly[:, 1].mean()))
+                if len(poly) > 0
+                else (0.0, 0.0)
+            )
+            explicit_service = config.get("service_polygon")
+            if explicit_service and len(explicit_service) >= 3:
+                service_poly = np.array(explicit_service, dtype=np.int32)
+            else:
+                service_poly = expand_polygon(poly, settings.SERVICE_ZONE_BUFFER_PX)
+
+            display_poly = config.get("display_polygon")
+            dish_poly = (
+                display_poly
+                if display_poly and len(display_poly) >= 3
+                else config["counting_polygon"]
+            )
+
             self.zones.append({
                 "name": config["name"],
                 "max": config["max"],
+                "counting_polygon": config["counting_polygon"],
+                "display_polygon": display_poly,
+                "dish_polygon": dish_poly,
                 "counting_zone": _make_zone(config["counting_polygon"]),
+                "service_polygon": service_poly,
                 "centroid": centroid,
                 "annotator": (
                     sv.PolygonZoneAnnotator(
-                        zone=_make_zone(config["display_polygon"]),
+                        zone=_make_zone(display_poly),
                         color=sv.Color.WHITE,
                         thickness=2,
                     )
-                    if "display_polygon" in config and len(config["display_polygon"]) >= 3
+                    if display_poly and len(display_poly) >= 3
                     else None
                 ),
             })
@@ -112,15 +175,117 @@ class VideoProcessor:
             )
             for config in zones_config
         }
+        self.state_machines = {
+            config["name"]: TableServiceStateMachine(
+                config["name"],
+                bootstrap_window_seconds=settings.DISH_BOOTSTRAP_SECONDS,
+                seat_confirm_seconds=settings.SEAT_CONFIRM_SECONDS,
+                approach_min_seconds=settings.APPROACH_MIN_SECONDS,
+                approach_leave_grace_seconds=settings.APPROACH_LEAVE_GRACE_SECONDS,
+                sla_wait_seconds=settings.SLA_WAIT_SECONDS,
+                departure_confirm_seconds=settings.DEPARTURE_CONFIRM_SECONDS,
+                cleaning_min_seconds=settings.CLEANING_MIN_SECONDS,
+            )
+            for config in zones_config
+        }
         self.occupancy = OccupancyService([config["name"] for config in zones_config])
+        self._run_start_video_time = None
+        self._last_dish_check_time = None
+        self._last_dishes_by_table = {config["name"]: False for config in zones_config}
+        self._last_synced_counts = {}
+        self._last_synced_states = {}
 
     def begin_run(self) -> None:
-        """Called once when a processing run starts."""
+        """Called once when a processing run starts (or loops)."""
         self.occupancy.begin_run()
+        for stabilizer in self.count_stabilizers.values():
+            stabilizer.reset()
+        for machine in self.state_machines.values():
+            machine.reset()
+        self._run_start_video_time = None
+        self._last_dish_check_time = None
+        self._last_dishes_by_table = {zone["name"]: False for zone in self.zones}
+        self._last_synced_counts = {}
+        self._last_synced_states = {}
+        self._last_sync_time = 0.0
 
     def end_run(self, last_video_time: float) -> None:
         """Called once when a processing run ends (see ``OccupancyService``)."""
         self.occupancy.end_run(last_video_time)
+
+    def _should_check_dishes(self, video_time: float) -> bool:
+        if self._run_start_video_time is None:
+            self._run_start_video_time = video_time
+        if self._last_dish_check_time is None or video_time < self._last_dish_check_time:
+            return True
+        delta = video_time - self._last_dish_check_time
+        in_bootstrap = (video_time - self._run_start_video_time) <= settings.DISH_BOOTSTRAP_SECONDS
+        if in_bootstrap:
+            return delta >= settings.DISH_BOOTSTRAP_INTERVAL
+        return delta >= settings.DISH_CHECK_INTERVAL_SECONDS
+
+    def _assign_seated_to_tables(self, seated_detections: sv.Detections) -> dict[str, int]:
+        raw_counts = {zone["name"]: 0 for zone in self.zones}
+        for i in range(len(seated_detections)):
+            b = seated_detections.xyxy[i]
+            pt = (
+                (float(b[0]) + float(b[2])) / 2.0,
+                float(b[1]) + 0.60 * float(b[3] - b[1]),
+            )
+
+            exact_matches = []
+            for zone in self.zones:
+                dist = cv2.pointPolygonTest(zone["counting_zone"].polygon, pt, True)
+                if dist >= 0:
+                    cx, cy = zone["centroid"]
+                    dist_to_center = float(np.hypot(pt[0] - cx, pt[1] - cy))
+                    exact_matches.append((zone["name"], dist_to_center))
+
+            if len(exact_matches) == 1:
+                raw_counts[exact_matches[0][0]] += 1
+            elif len(exact_matches) > 1:
+                exact_matches.sort(key=lambda x: x[1])
+                raw_counts[exact_matches[0][0]] += 1
+            else:
+                near_matches = []
+                for zone in self.zones:
+                    dist = cv2.pointPolygonTest(zone["counting_zone"].polygon, pt, True)
+                    if dist >= -20.0:
+                        near_matches.append((zone["name"], dist))
+                if near_matches:
+                    near_matches.sort(key=lambda x: -x[1])
+                    raw_counts[near_matches[0][0]] += 1
+        return raw_counts
+
+    def _assign_standing_to_tables(
+        self, standing_detections: sv.Detections
+    ) -> tuple[dict[str, int], dict[int, str]]:
+        """Assign standing people to nearest table service_polygon via lower-box anchor (0.85*h)."""
+        staff_counts = {zone["name"]: 0 for zone in self.zones}
+        assigned_labels: dict[int, str] = {}
+
+        for i in range(len(standing_detections)):
+            b = standing_detections.xyxy[i]
+            pt = (
+                (float(b[0]) + float(b[2])) / 2.0,
+                float(b[1]) + 0.85 * float(b[3] - b[1]),
+            )
+
+            matches = []
+            for zone in self.zones:
+                dist = cv2.pointPolygonTest(zone["service_polygon"], pt, True)
+                if dist >= 0:
+                    cx, cy = zone["centroid"]
+                    dist_to_center = float(np.hypot(pt[0] - cx, pt[1] - cy))
+                    matches.append((zone["name"], dist_to_center))
+
+            if matches:
+                matches.sort(key=lambda x: x[1])
+                chosen = matches[0][0]
+                staff_counts[chosen] += 1
+                assigned_labels[i] = chosen
+
+        return staff_counts, assigned_labels
 
     def process_frame(self, frame, video_time: float):
         """Process one frame; return the annotated frame and dashboard stats."""
@@ -133,66 +298,65 @@ class VideoProcessor:
         )[0]
 
         detections = sv.Detections.from_ultralytics(results)
-
         keypoints = results.keypoints
-        filtered_detections = self.standing_filter.filter(
-            detections,
-            keypoints.xy if keypoints is not None else None,
-            keypoints.conf if keypoints is not None else None,
+        kp_xy = keypoints.xy if keypoints is not None else None
+        kp_conf = keypoints.conf if keypoints is not None else None
+
+        seated_detections, standing_detections = self.standing_filter.filter_both(
+            detections, kp_xy, kp_conf
         )
 
-        # Containment deduplication to eliminate duplicate overlapping boxes on a single person
-        if len(filtered_detections) > 0:
-            filtered_detections = filter_containment(filtered_detections, ios_thresh=0.60)
+        if len(seated_detections) > 0:
+            seated_detections = filter_containment(seated_detections, ios_thresh=0.60)
+        if len(standing_detections) > 0:
+            standing_detections = filter_containment(standing_detections, ios_thresh=0.60)
 
-        # Unfiltered detections are drawn; only counting uses the filtered set.
-        annotated_frame = self.blur_annotator.annotate(
-            scene=frame,
-            detections=detections,
-        )
-        annotated_frame = self.corner_annotator.annotate(
-            scene=annotated_frame,
-            detections=detections,
-        )
+        raw_counts = self._assign_seated_to_tables(seated_detections)
+        staff_counts, staff_assignments = self._assign_standing_to_tables(standing_detections)
 
-        stats = {
+        if self._should_check_dishes(video_time):
+            self._last_dishes_by_table = self.dish_detector.detect_dishes_by_table(
+                frame, self.zones
+            )
+            self._last_dish_check_time = video_time
+
+        # Privacy blur on all detected people; distinct visual markers for guests vs staff.
+        annotated_frame = self.blur_annotator.annotate(scene=frame, detections=detections)
+        if len(seated_detections) > 0:
+            annotated_frame = self.corner_annotator.annotate(
+                scene=annotated_frame, detections=seated_detections
+            )
+
+        if len(standing_detections) > 0:
+            staff_indices = sorted(staff_assignments.keys())
+            passerby_indices = [
+                idx for idx in range(len(standing_detections)) if idx not in staff_assignments
+            ]
+            if passerby_indices:
+                annotated_frame = self.passerby_annotator.annotate(
+                    scene=annotated_frame,
+                    detections=standing_detections[np.array(passerby_indices)],
+                )
+            if staff_indices:
+                staff_dets = standing_detections[np.array(staff_indices)]
+                labels = [f"STAFF · {staff_assignments[idx]}" for idx in staff_indices]
+                annotated_frame = self.staff_box_annotator.annotate(
+                    scene=annotated_frame, detections=staff_dets
+                )
+                annotated_frame = self.staff_label_annotator.annotate(
+                    scene=annotated_frame, detections=staff_dets, labels=labels
+                )
+
+        stats: dict = {
             "table_counts": {},
             "seated_guests": 0,
             "occupancy_seconds": {},
+            "table_services": {},
+            "staff_at_tables": 0,
         }
 
-        # Exclusive table assignment with centroid-distance conflict resolution
-        raw_counts = {zone["name"]: 0 for zone in self.zones}
-        for i in range(len(filtered_detections)):
-            b = filtered_detections.xyxy[i]
-            # Use anchor point at 60% of bounding box height (lap / waist level)
-            pt = ((float(b[0]) + float(b[2])) / 2.0, float(b[1]) + 0.60 * float(b[3] - b[1]))
-
-            # 1. Check exact containment in any table zone
-            exact_matches = []
-            for zone in self.zones:
-                dist = cv2.pointPolygonTest(zone["counting_zone"].polygon, pt, True)
-                if dist >= 0:
-                    cx, cy = zone["centroid"]
-                    dist_to_center = np.hypot(pt[0] - cx, pt[1] - cy)
-                    exact_matches.append((zone["name"], dist_to_center))
-
-            if len(exact_matches) == 1:
-                raw_counts[exact_matches[0][0]] += 1
-            elif len(exact_matches) > 1:
-                # If point is inside overlapping zones, pick table whose centroid is closest
-                exact_matches.sort(key=lambda x: x[1])
-                raw_counts[exact_matches[0][0]] += 1
-            else:
-                # 2. Border tolerance: if point is just slightly outside due to slanted angle (within 20 px)
-                near_matches = []
-                for zone in self.zones:
-                    dist = cv2.pointPolygonTest(zone["counting_zone"].polygon, pt, True)
-                    if dist >= -20.0:
-                        near_matches.append((zone["name"], dist))
-                if near_matches:
-                    near_matches.sort(key=lambda x: -x[1])  # closest to boundary
-                    raw_counts[near_matches[0][0]] += 1
+        now = time.time()
+        should_sync_all = (now - self._last_sync_time) >= 2.0
 
         for zone in self.zones:
             name = zone["name"]
@@ -200,45 +364,80 @@ class VideoProcessor:
             count = self.count_stabilizers[name].update(raw_count, video_time)
             maximum = zone["max"]
             stats["table_counts"][name] = count
+            stats["occupancy_seconds"][name] = self.occupancy.update(name, count, video_time)
 
-            stats["occupancy_seconds"][name] = self.occupancy.update(
-                name, count, video_time
+            staff_count = staff_counts[name]
+            dishes_detected = self._last_dishes_by_table.get(name, False)
+            snapshot = self.state_machines[name].update(
+                seated_count=raw_count,
+                staff_count=staff_count,
+                dishes_detected=dishes_detected,
+                video_time=video_time,
             )
 
-            if count == 0:
-                color = sv.Color.GREEN
-            elif count < maximum:
-                color = sv.Color.YELLOW
-            else:
-                color = sv.Color.RED
+            stats["table_services"][name] = {
+                "service_state": snapshot.service_state,
+                "waiting_seconds": round(snapshot.waiting_seconds, 1),
+                "first_contact_seconds": (
+                    round(snapshot.first_contact_seconds, 1)
+                    if snapshot.first_contact_seconds is not None
+                    else None
+                ),
+                "sla_violated": snapshot.sla_violated,
+                "staff_visits_count": snapshot.staff_visits_count,
+                "staff_at_table": snapshot.staff_at_table,
+                "dishes_detected": snapshot.dishes_detected,
+                "pre_existing_service": snapshot.pre_existing_service,
+                "needs_cleaning_seconds": round(snapshot.needs_cleaning_seconds, 1),
+                "cleaning_seconds": round(snapshot.cleaning_seconds, 1),
+            }
+            if snapshot.staff_at_table:
+                stats["staff_at_tables"] += 1
 
             if zone["annotator"] is not None:
+                color = _STATE_COLORS.get(snapshot.service_state, sv.Color.WHITE)
                 zone["annotator"].color = color
+                label = (
+                    f"{name}: {count}/{maximum} | "
+                    f"{snapshot.service_state.upper()} (v:{snapshot.staff_visits_count})"
+                )
                 annotated_frame = zone["annotator"].annotate(
                     scene=annotated_frame,
-                    label=f"{zone['name']}: {count}/{maximum}",
+                    label=label,
                 )
 
-        # SEATED GUESTS is the sum of the stabilized table counts, so the total
-        # always matches the per-table numbers, colors, and occupancy.
-        stats["seated_guests"] = sum(stats["table_counts"].values())
-
-        # Throttled sync to PostgreSQL
-        now = time.time()
-        should_sync_all = (now - self._last_sync_time) >= 2.0
-        for zone in self.zones:
-            name = zone["name"]
-            count = stats["table_counts"][name]
-            if should_sync_all or self._last_synced_counts.get(name) != count:
+            count_changed = self._last_synced_counts.get(name) != count
+            state_changed = self._last_synced_states.get(name) != snapshot.service_state
+            if should_sync_all or count_changed or state_changed or snapshot.events:
                 self._last_synced_counts[name] = count
+                self._last_synced_states[name] = snapshot.service_state
                 sync_table_state(
                     session_id=settings.SESSION_ID,
                     table_id=name,
                     people_count=count,
                     is_occupied=(count > 0),
                     video_time=video_time,
+                    service_state=snapshot.service_state,
+                    service_events=snapshot.events,
                 )
+                if snapshot.events or (count > 0 and should_sync_all):
+                    cleaning_completed = any(
+                        e.event_type == "CleaningCompleted" for e in snapshot.events
+                    )
+                    sync_session_service_metrics(
+                        table_id=name,
+                        first_contact_at=snapshot.first_contact_seconds,
+                        staff_visits_count=snapshot.staff_visits_count,
+                        sla_violated=snapshot.sla_violated,
+                        cleaning_duration_seconds=(
+                            snapshot.last_cleaning_duration_seconds
+                            if cleaning_completed
+                            else None
+                        ),
+                    )
+
         if should_sync_all:
             self._last_sync_time = now
 
+        stats["seated_guests"] = sum(stats["table_counts"].values())
         return annotated_frame, stats

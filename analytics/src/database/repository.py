@@ -31,6 +31,11 @@ def load_active_zones() -> list[dict]:
                         "max": int(r[2]),
                         "counting_polygon": geo.get("counting_polygon", []),
                         "display_polygon": geo.get("display_polygon", []),
+                        **(
+                            {"service_polygon": geo["service_polygon"]}
+                            if geo.get("service_polygon")
+                            else {}
+                        ),
                     })
                 if zones:
                     return zones
@@ -52,6 +57,8 @@ def save_active_zones(zones: list[dict], restaurant_id: str = "default") -> None
                 "display_polygon": z.get("display_polygon", []),
                 "counting_polygon": z.get("counting_polygon", []),
             }
+            if z.get("service_polygon"):
+                geo_dict["service_polygon"] = z["service_polygon"]
             geo_json = json.dumps(geo_dict)
 
             if db.is_pg:
@@ -101,6 +108,113 @@ def sync_tables(tables: list[tuple[str, int]]) -> None:
         logger.debug("sync_tables note: %s", e)
 
 
+def resolve_cleaning_status(service_state: str | None) -> str:
+    """Map state machine service_state to TableCleaningStatus enum string."""
+    if service_state == "available":
+        return "Ready"
+    if service_state in ("needs_cleaning", "cleaning"):
+        return "NeedsCleaning"
+    return "Unknown"
+
+
+def _insert_table_event(
+    db,
+    session_id: str,
+    table_id: str,
+    event_type: str,
+    video_time: float,
+    description: str,
+) -> None:
+    db.execute(
+        """
+        INSERT INTO tables.table_events (
+            id, session_id, table_id, event_type, source, video_position_seconds,
+            timestamp, description, version, created_at
+        ) VALUES (
+            gen_random_uuid(), %s, %s, %s, 'VideoAnalytics', %s,
+            NOW(), %s, 1, NOW()
+        )
+        """,
+        (session_id, table_id, event_type, video_time, description),
+    )
+
+
+def sync_session_service_metrics(
+    table_id: str,
+    first_contact_at: float | None = None,
+    staff_visits_count: int = 0,
+    sla_violated: bool = False,
+    cleaning_duration_seconds: float | None = None,
+) -> None:
+    """Persist waiter-service and cleaning metrics onto occupancy_sessions."""
+    try:
+        with get_connection() as db:
+            if db.is_pg:
+                db.execute(
+                    """
+                    UPDATE tables.occupancy_sessions
+                    SET first_contact_at = COALESCE(%s, first_contact_at),
+                        staff_visits_count = GREATEST(staff_visits_count, %s),
+                        sla_violated = sla_violated OR %s
+                    WHERE id = (
+                        SELECT id FROM tables.occupancy_sessions
+                        WHERE table_id = %s
+                        ORDER BY id DESC
+                        LIMIT 1
+                    )
+                    """,
+                    (first_contact_at, staff_visits_count, bool(sla_violated), table_id),
+                )
+                if cleaning_duration_seconds is not None:
+                    db.execute(
+                        """
+                        UPDATE tables.occupancy_sessions
+                        SET cleaning_duration_seconds = %s
+                        WHERE id = (
+                            SELECT id FROM tables.occupancy_sessions
+                            WHERE table_id = %s
+                            ORDER BY id DESC
+                            LIMIT 1
+                        )
+                        """,
+                        (cleaning_duration_seconds, table_id),
+                    )
+            else:
+                db.execute(
+                    """
+                    UPDATE occupancy_sessions
+                    SET first_contact_at = COALESCE(?, first_contact_at),
+                        staff_visits_count = MAX(staff_visits_count, ?),
+                        sla_violated = MAX(sla_violated, ?)
+                    WHERE id = (
+                        SELECT s.id FROM occupancy_sessions AS s
+                        JOIN tables AS t ON t.id = s.table_id
+                        WHERE t.name = ?
+                        ORDER BY s.id DESC
+                        LIMIT 1
+                    )
+                    """,
+                    (first_contact_at, staff_visits_count, int(bool(sla_violated)), table_id),
+                )
+                if cleaning_duration_seconds is not None:
+                    db.execute(
+                        """
+                        UPDATE occupancy_sessions
+                        SET cleaning_duration_seconds = ?
+                        WHERE id = (
+                            SELECT s.id FROM occupancy_sessions AS s
+                            JOIN tables AS t ON t.id = s.table_id
+                            WHERE t.name = ?
+                            ORDER BY s.id DESC
+                            LIMIT 1
+                        )
+                        """,
+                        (cleaning_duration_seconds, table_id),
+                    )
+    except Exception as e:
+        logger.debug("sync_session_service_metrics note: %s", e)
+
+
 def sync_table_state(
     session_id: str,
     table_id: str,
@@ -108,6 +222,9 @@ def sync_table_state(
     is_occupied: bool,
     video_time: float,
     restaurant_id: str = "default",
+    service_state: str | None = None,
+    cleaning_status: str | None = None,
+    service_events: list | None = None,
 ) -> None:
     """Update live state in tables.table_session_states and log transition events."""
     try:
@@ -128,6 +245,7 @@ def sync_table_state(
             prev_occ = row[1] if row else False
 
             has_people = people_count > 0
+            resolved_cleaning = cleaning_status or resolve_cleaning_status(service_state)
 
             # Upsert state
             db.execute(
@@ -139,7 +257,7 @@ def sync_table_state(
                     last_video_observation_time, was_used_in_session, version, updated_at
                 ) VALUES (
                     %s, %s, %s, %s, %s,
-                    false, false, %s, 'Unknown',
+                    false, false, %s, %s,
                     'Fresh', 'NoData', %s,
                     NOW(), %s, 1, NOW()
                 )
@@ -147,70 +265,72 @@ def sync_table_state(
                     has_people = EXCLUDED.has_people,
                     people_count = EXCLUDED.people_count,
                     is_occupied = EXCLUDED.is_occupied,
+                    cleaning_status = EXCLUDED.cleaning_status,
                     last_video_position_seconds = EXCLUDED.last_video_position_seconds,
                     last_video_observation_time = NOW(),
                     was_used_in_session = tables.table_session_states.was_used_in_session OR EXCLUDED.was_used_in_session,
                     updated_at = NOW(),
                     version = tables.table_session_states.version + 1
                 """,
-                (session_id, table_id, restaurant_id, has_people, people_count, is_occupied, video_time, has_people),
+                (
+                    session_id,
+                    table_id,
+                    restaurant_id,
+                    has_people,
+                    people_count,
+                    is_occupied,
+                    resolved_cleaning,
+                    video_time,
+                    has_people,
+                ),
             )
 
             # Insert transition events if changed
             if row is not None:
                 if not prev_occ and is_occupied:
-                    db.execute(
-                        """
-                        INSERT INTO tables.table_events (
-                            id, session_id, table_id, event_type, source, video_position_seconds,
-                            timestamp, description, version, created_at
-                        ) VALUES (
-                            gen_random_uuid(), %s, %s, 'OccupancyChanged', 'VideoAnalytics', %s,
-                            NOW(), 'Стол занят (зафиксированы гости через видеоаналитику)', 1, NOW()
-                        )
-                        """,
-                        (session_id, table_id, video_time),
+                    _insert_table_event(
+                        db,
+                        session_id,
+                        table_id,
+                        "OccupancyChanged",
+                        video_time,
+                        "Стол занят (зафиксированы гости через видеоаналитику)",
                     )
                 elif prev_occ and not is_occupied:
-                    db.execute(
-                        """
-                        INSERT INTO tables.table_events (
-                            id, session_id, table_id, event_type, source, video_position_seconds,
-                            timestamp, description, version, created_at
-                        ) VALUES (
-                            gen_random_uuid(), %s, %s, 'OccupancyChanged', 'VideoAnalytics', %s,
-                            NOW(), 'Стол освободился', 1, NOW()
-                        )
-                        """,
-                        (session_id, table_id, video_time),
+                    _insert_table_event(
+                        db,
+                        session_id,
+                        table_id,
+                        "OccupancyChanged",
+                        video_time,
+                        "Стол освободился",
                     )
 
                 if prev_count == 0 and people_count > 0:
-                    db.execute(
-                        """
-                        INSERT INTO tables.table_events (
-                            id, session_id, table_id, event_type, source, video_position_seconds,
-                            timestamp, description, version, created_at
-                        ) VALUES (
-                            gen_random_uuid(), %s, %s, 'PeopleArrived', 'VideoAnalytics', %s,
-                            NOW(), %s, 1, NOW()
-                        )
-                        """,
-                        (session_id, table_id, video_time, f"Гости сели за стол (человек: {people_count})"),
+                    _insert_table_event(
+                        db,
+                        session_id,
+                        table_id,
+                        "PeopleArrived",
+                        video_time,
+                        f"Гости сели за стол (человек: {people_count})",
                     )
                 elif prev_count > 0 and people_count == 0:
-                    db.execute(
-                        """
-                        INSERT INTO tables.table_events (
-                            id, session_id, table_id, event_type, source, video_position_seconds,
-                            timestamp, description, version, created_at
-                        ) VALUES (
-                            gen_random_uuid(), %s, %s, 'PeopleDeparted', 'VideoAnalytics', %s,
-                            NOW(), 'Гости покинули стол', 1, NOW()
-                        )
-                        """,
-                        (session_id, table_id, video_time),
+                    _insert_table_event(
+                        db,
+                        session_id,
+                        table_id,
+                        "PeopleLeft",
+                        video_time,
+                        "Гости покинули стол",
                     )
+
+            if service_events:
+                for evt in service_events:
+                    evt_type = evt.event_type if hasattr(evt, "event_type") else evt["event_type"]
+                    evt_time = evt.video_time if hasattr(evt, "video_time") else evt["video_time"]
+                    evt_desc = evt.description if hasattr(evt, "description") else evt["description"]
+                    _insert_table_event(db, session_id, table_id, evt_type, evt_time, evt_desc)
     except Exception as e:
         logger.error("Failed to sync table state to PostgreSQL: %s", e)
 

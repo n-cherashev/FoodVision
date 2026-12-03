@@ -99,9 +99,25 @@ def init_database() -> None:
                 table_id INTEGER NOT NULL REFERENCES tables (id),
                 started_at REAL NOT NULL,
                 ended_at REAL,
-                max_people INTEGER NOT NULL
+                max_people INTEGER NOT NULL,
+                first_contact_at REAL,
+                staff_visits_count INTEGER NOT NULL DEFAULT 0,
+                sla_violated INTEGER NOT NULL DEFAULT 0,
+                cleaning_duration_seconds REAL
             );
             """)
+            existing_cols = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(occupancy_sessions)").fetchall()
+            }
+            for col_name, col_def in (
+                ("first_contact_at", "REAL"),
+                ("staff_visits_count", "INTEGER NOT NULL DEFAULT 0"),
+                ("sla_violated", "INTEGER NOT NULL DEFAULT 0"),
+                ("cleaning_duration_seconds", "REAL"),
+            ):
+                if col_name not in existing_cols:
+                    db.execute(f"ALTER TABLE occupancy_sessions ADD COLUMN {col_name} {col_def}")
             db.execute("""
             CREATE TABLE IF NOT EXISTS table_zones (
                 id TEXT PRIMARY KEY,
@@ -124,6 +140,17 @@ def init_database() -> None:
                 table_id VARCHAR(100) NOT NULL,
                 started_at REAL NOT NULL,
                 ended_at REAL,
-                max_people INTEGER NOT NULL
+                max_people INTEGER NOT NULL,
+                first_contact_at REAL,
+                staff_visits_count INTEGER NOT NULL DEFAULT 0,
+                sla_violated BOOLEAN NOT NULL DEFAULT FALSE,
+                cleaning_duration_seconds REAL
             );
             """)
+            for col_def in (
+                "first_contact_at REAL",
+                "staff_visits_count INTEGER NOT NULL DEFAULT 0",
+                "sla_violated BOOLEAN NOT NULL DEFAULT FALSE",
+                "cleaning_duration_seconds REAL",
+            ):
+                db.execute(f"ALTER TABLE tables.occupancy_sessions ADD COLUMN IF NOT EXISTS {col_def}")

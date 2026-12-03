@@ -69,6 +69,27 @@ class StandingFilterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             StandingFilter().filter(make_detections(count=1), xy, scores)
 
+    def test_filter_both_splits_seated_and_standing(self):
+        # Person 0: seated (ratio 0.167), Person 1: standing (ratio 1.67)
+        xy_seated, sc_seated = make_keypoints(100.0, 130.0, 135.0, count=1)
+        xy_stand, sc_stand = make_keypoints(100.0, 130.0, 180.0, count=1)
+        xy = np.concatenate([xy_seated, xy_stand], axis=0)
+        scores = np.concatenate([sc_seated, sc_stand], axis=0)
+        boxes = np.array([[0, 0, 50, 50], [100, 0, 150, 120]], dtype=np.float32)
+        dets = sv.Detections(xyxy=boxes, class_id=np.zeros(2, dtype=int))
+
+        seated, standing = StandingFilter().filter_both(dets, xy, scores)
+        self.assertEqual(len(seated), 1)
+        self.assertEqual(len(standing), 1)
+        self.assertTrue(np.allclose(seated.xyxy[0], [0, 0, 50, 50]))
+        self.assertTrue(np.allclose(standing.xyxy[0], [100, 0, 150, 120]))
+
+    def test_filter_both_unclassified_never_marked_as_standing(self):
+        dets = make_detections(count=2)
+        seated, standing = StandingFilter(keep_unclassified=False).filter_both(dets, None, None)
+        self.assertEqual(len(seated), 0)
+        self.assertEqual(len(standing), 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

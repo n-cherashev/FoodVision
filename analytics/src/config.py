@@ -19,9 +19,23 @@ class Settings(BaseSettings):
     IOU: float = 0.50
     IMGSZ: int = 960
     COUNT_INCREASE_DELAY: float = 1.0
-    COUNT_DECREASE_DELAY: float = 10.0
-    COUNT_EMPTY_DELAY: float = 10.0
+    COUNT_DECREASE_DELAY: float = 5.0
+    COUNT_EMPTY_DELAY: float = 4.0
     COUNT_HISTORY_SIZE: int = 10
+
+    # Waiter / service lifecycle thresholds (Block A)
+    SERVICE_ZONE_BUFFER_PX: float = 70.0
+    DISH_DETECTION_CONF: float = 0.20
+    DISH_BOOTSTRAP_SECONDS: float = 2.5
+    DISH_BOOTSTRAP_INTERVAL: float = 0.4
+    DISH_CHECK_INTERVAL_SECONDS: float = 1.5
+    SEAT_CONFIRM_SECONDS: float = 2.0
+    APPROACH_MIN_SECONDS: float = 4.0
+    APPROACH_LEAVE_GRACE_SECONDS: float = 2.0
+    SLA_WAIT_SECONDS: float = 300.0
+    DEPARTURE_CONFIRM_SECONDS: float = 4.0
+    CLEANING_MIN_SECONDS: float = 6.0
+
     SAVE_OUTPUT_VIDEO: bool = False
     OUTPUT_VIDEO_PATH: str = "videos/output/restaurant_analysis_output.mp4"
     RESIZE_VIDEO: bool = False

@@ -127,29 +127,6 @@ export async function uploadVideoFile(file: File): Promise<{ success: boolean; f
   return res.json();
 }
 
-export async function selectVideoFile(filename: string): Promise<{ success: boolean; filename: string; video_path: string }> {
-  const res = await fetch(`${analyticsUrl}/api/video/select`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ filename }),
-  });
-  if (!res.ok) throw new Error("Не удалось выбрать видеофайл на сервере аналитики.");
-  return res.json();
-}
-
-export async function fetchVideoList(): Promise<string[]> {
-  try {
-    const res = await fetch(`${analyticsUrl}/api/video/list`);
-    if (res.ok) {
-      const data = await res.json();
-      return data.videos || [];
-    }
-  } catch {
-    // fallback
-  }
-  return ["Cctv-Resturant-Demo.mp4", "Sample_Video_1.mp4", "anuj_restaurant_sample.mp4"];
-}
-
 export async function autoDetectTables(time?: number, fileBlob?: Blob | File): Promise<TableZone[]> {
   let res: Response;
   if (fileBlob) {

@@ -64,32 +64,7 @@ class StandingFilter:
         Either may be None when pose data is unavailable; every person is then
         treated as unclassified.
         """
-        count = len(detections)
-        keypoints_xy = self._as_numpy(keypoints_xy)
-        keypoint_conf = self._as_numpy(keypoint_conf)
-
-        if keypoints_xy is None:
-            keep = np.full(count, self.keep_unclassified, dtype=bool)
-            return detections[keep]
-
-        if len(keypoints_xy) != count:
-            raise ValueError(
-                f"keypoints ({len(keypoints_xy)}) must match detections ({count})"
-            )
-        if keypoint_conf is not None and len(keypoint_conf) != count:
-            raise ValueError(
-                f"keypoint confidences ({len(keypoint_conf)}) must match "
-                f"detections ({count})"
-            )
-
-        keep = np.empty(count, dtype=bool)
-        for i in range(count):
-            seated = self._is_seated(
-                keypoints_xy[i],
-                None if keypoint_conf is None else keypoint_conf[i],
-            )
-            keep[i] = self.keep_unclassified if seated is None else seated
-
+        keep, _ = self._classify_masks(detections, keypoints_xy, keypoint_conf)
         return detections[keep]
 
     def filter_both(
@@ -99,13 +74,24 @@ class StandingFilter:
         keypoint_conf: np.ndarray | None = None,
     ) -> tuple[sv.Detections, sv.Detections]:
         """Return (seated_detections, standing_detections)."""
+        keep, standing = self._classify_masks(detections, keypoints_xy, keypoint_conf)
+        return detections[keep], detections[standing]
+
+    def _classify_masks(
+        self,
+        detections: sv.Detections,
+        keypoints_xy: np.ndarray | None,
+        keypoint_conf: np.ndarray | None = None,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Compute boolean masks (seated_or_unclassified, positively_standing)."""
         count = len(detections)
         keypoints_xy = self._as_numpy(keypoints_xy)
         keypoint_conf = self._as_numpy(keypoint_conf)
 
         if keypoints_xy is None:
             keep = np.full(count, self.keep_unclassified, dtype=bool)
-            return detections[keep], detections[~keep]
+            standing = np.zeros(count, dtype=bool)
+            return keep, standing
 
         if len(keypoints_xy) != count:
             raise ValueError(
@@ -118,14 +104,16 @@ class StandingFilter:
             )
 
         keep = np.empty(count, dtype=bool)
+        standing = np.zeros(count, dtype=bool)
         for i in range(count):
             seated = self._is_seated(
                 keypoints_xy[i],
                 None if keypoint_conf is None else keypoint_conf[i],
             )
             keep[i] = self.keep_unclassified if seated is None else seated
+            standing[i] = seated is False
 
-        return detections[keep], detections[~keep]
+        return keep, standing
 
     def _is_seated(
         self,

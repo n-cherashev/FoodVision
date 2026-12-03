@@ -6,10 +6,10 @@ import { OrdersPanel } from "./components/OrdersPanel";
 import { VideoFileAnalysisPage } from "./components/VideoFileAnalysisPage";
 import type { DetectedTable, OrderDetails, TableZone } from "./types";
 
-type AppPage = "stream" | "file_analysis" | "editor" | "orders";
+type AppPage = "file_analysis" | "stream" | "editor" | "orders";
 
 export default function App() {
-  const [page, setPage] = useState<AppPage>("stream");
+  const [page, setPage] = useState<AppPage>("file_analysis");
   const [sessionId] = useState<string>("live-stream");
   const [orders, setOrders] = useState<OrderDetails[]>([]);
   const [zones, setZones] = useState<TableZone[]>([]);
@@ -71,111 +71,108 @@ export default function App() {
   }, [zones]);
 
   return (
-    <main>
-      <header className="main-app-header">
-        <div className="brand-header">
-          <p className="eyebrow">FoodVision AI · Restaurant Analytics</p>
-          <h1>Умная видеоаналитика зала</h1>
+    <div className="app-shell">
+      <header className="rv-topbar">
+        <div className="rv-brand">
+          <div className="rv-logo-mark" aria-hidden="true">RV</div>
+          <div className="rv-brand-text">
+            <span className="rv-wordmark">RESTOVISION</span>
+            <span className="rv-tagline">AI-аналитика зала и сервиса</span>
+          </div>
         </div>
-        <nav className="app-tabs" aria-label="Режим приложения">
+
+        <nav className="rv-nav" aria-label="Разделы приложения">
           <button
             type="button"
-            className={page === "stream" ? "selected" : ""}
-            onClick={() => setPage("stream")}
-          >
-            📡 AI-Трансляция зала
-          </button>
-          <button
-            type="button"
-            className={page === "file_analysis" ? "selected" : ""}
+            className={`rv-tab ${page === "file_analysis" ? "active" : ""}`}
             onClick={() => setPage("file_analysis")}
           >
-            🎬 Анализ видеофайла
+            Анализ видео
           </button>
           <button
             type="button"
-            className={page === "editor" ? "selected" : ""}
+            className={`rv-tab ${page === "stream" ? "active" : ""}`}
+            onClick={() => setPage("stream")}
+          >
+            Мониторинг зала
+          </button>
+          <button
+            type="button"
+            className={`rv-tab ${page === "editor" ? "active" : ""}`}
             onClick={() => {
               setPage("editor");
               void refreshZones();
             }}
           >
-            📐 Базовая разметка столов
+            Разметка столов
           </button>
           <button
             type="button"
-            className={page === "orders" ? "selected" : ""}
+            className={`rv-tab ${page === "orders" ? "active" : ""}`}
             onClick={() => setPage("orders")}
           >
-            📋 Заказы зала ({orders.length})
+            Заказы
+            <span className="rv-tab-count">{orders.length}</span>
           </button>
         </nav>
       </header>
 
-      {page === "file_analysis" && (
-        <VideoFileAnalysisPage
-          initialZones={zones}
-          orders={orders}
-          onRefreshOrders={refreshOrders}
-        />
-      )}
+      <main className="rv-main">
+        {page === "file_analysis" && (
+          <VideoFileAnalysisPage initialZones={zones} />
+        )}
 
-      {page === "editor" && (
-        <SetupEditor
-          initialZones={zones}
-          onSaveZones={refreshZones}
-          title="📐 Интерактивный редактор столов (База данных PostgreSQL)"
-          subtitle="Редактирование активных геозон ресторана в PostgreSQL. Изменения мгновенно применяются к AI-трансляции."
-          saveButtonLabel="💾 Сохранить разметку в БД"
-          showSaveDbButton={true}
-        />
-      )}
-
-      {page === "stream" && (
-        <section className="results" aria-labelledby="results-heading">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">Мониторинг зала в реальном времени</p>
-              <h2 id="results-heading">AI Видеопоток со Supervision разметкой</h2>
+        {page === "stream" && (
+          <section className="rv-panel" aria-labelledby="results-heading">
+            <div className="rv-panel-header">
+              <div>
+                <p className="rv-eyebrow">Мониторинг в реальном времени</p>
+                <h1 id="results-heading" className="rv-title">Живой поток камеры и статусы обслуживания</h1>
+              </div>
+              <div className="rv-legend">
+                <span className="rv-legend-item"><i className="dot-available" /> Свободен</span>
+                <span className="rv-legend-item"><i className="dot-waiting" /> Ожидание</span>
+                <span className="rv-legend-item"><i className="dot-overdue" /> SLA просрочен</span>
+                <span className="rv-legend-item"><i className="dot-dining" /> Обслуживается / Трапеза</span>
+                <span className="rv-legend-item"><i className="dot-dirty" /> Требует уборки</span>
+                <span className="rv-legend-item"><i className="dot-cleaning" /> Уборка</span>
+                <span className="rv-legend-item"><span className="rv-staff-pill">STAFF</span> Сотрудник</span>
+              </div>
             </div>
-            <div className="legend">
-              <span><i className="available" /> Свободен (0)</span>
-              <span><i className="review" /> Частично занят</span>
-              <span><i className="occupied" /> Полная посадка</span>
-              <span><span className="legend-emoji">🤵</span> Официант у стола</span>
-            </div>
-          </div>
 
-          <VideoViewer
-            tables={detectedTables}
-            orders={orders}
-            currentTime={currentTime}
-            onTimeUpdate={setCurrentTime}
-          />
+            <VideoViewer
+              tables={detectedTables}
+              orders={orders}
+              currentTime={currentTime}
+              onTimeUpdate={setCurrentTime}
+            />
+          </section>
+        )}
 
-          <OrdersPanel
-            sessionId={sessionId}
-            tables={detectedTables}
-            orders={orders}
-            currentTime={currentTime}
-            onSeek={setCurrentTime}
-            onRefreshOrders={refreshOrders}
+        {page === "editor" && (
+          <SetupEditor
+            initialZones={zones}
+            onSaveZones={refreshZones}
+            title="Разметка столов в PostgreSQL"
+            subtitle="Настройте полигоны столешниц и зон посадки для активной камеры. Изменения мгновенно применяются к AI-потоку."
+            saveButtonLabel="Сохранить разметку в БД"
+            showSaveDbButton={true}
           />
-        </section>
-      )}
+        )}
 
-      {page === "orders" && (
-        <section className="results">
-          <OrdersPanel
-            sessionId={sessionId}
-            tables={detectedTables}
-            orders={orders}
-            currentTime={currentTime}
-            onSeek={setCurrentTime}
-            onRefreshOrders={refreshOrders}
-          />
-        </section>
-      )}
-    </main>
+        {page === "orders" && (
+          <section className="rv-panel">
+            <OrdersPanel
+              sessionId={sessionId}
+              tables={detectedTables}
+              orders={orders}
+              currentTime={currentTime}
+              onSeek={setCurrentTime}
+              onRefreshOrders={refreshOrders}
+            />
+          </section>
+        )}
+      </main>
+    </div>
   );
 }
