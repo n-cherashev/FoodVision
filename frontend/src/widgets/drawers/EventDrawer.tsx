@@ -94,6 +94,7 @@ export function EventDrawer({
             </div>
 
             <CameraVideoPanel
+              key={event.id}
               scenario={scenario}
               currentTime={currentTime}
               onTimeChange={onTimeChange}

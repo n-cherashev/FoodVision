@@ -15,63 +15,77 @@ export function useVideoTimeline({
   const [videoMode, setVideoMode] = useState<VideoMode>("processed");
   const videoRef = useRef<HTMLVideoElement>(null);
   const currentTimeRef = useRef(currentTime);
+  const onTimeChangeRef = useRef(onTimeChange);
   const sourceChangingRef = useRef(false);
   const resumePlaybackRef = useRef(false);
 
   useEffect(() => {
+    onTimeChangeRef.current = onTimeChange;
+  }, [onTimeChange]);
+
+  useEffect(() => {
     currentTimeRef.current = currentTime;
-  }, [currentTime]);
+    const video = videoRef.current;
+    if (!video || sourceChangingRef.current || video.readyState < 1) return;
+    const clamped = Math.max(0, Math.min(currentTime, durationSeconds));
+    if (Math.abs(video.currentTime - clamped) > 0.75) {
+      video.currentTime = clamped;
+    }
+  }, [currentTime, durationSeconds]);
 
   const seekTo = useCallback(
     (timeSeconds: number, autoPlay = true) => {
       const clamped = Math.max(0, Math.min(timeSeconds, durationSeconds));
       currentTimeRef.current = clamped;
-      onTimeChange(clamped);
+      onTimeChangeRef.current(clamped);
       const video = videoRef.current;
       if (!video) return;
-      video.currentTime = clamped;
+      if (video.readyState >= 1) {
+        video.currentTime = clamped;
+      }
       if (autoPlay) {
         void video.play().catch(() => undefined);
       }
     },
-    [durationSeconds, onTimeChange]
+    [durationSeconds]
   );
 
-  const switchMode = useCallback((mode: VideoMode) => {
-    if (mode === videoMode) return;
-    const video = videoRef.current;
-    if (video) {
-      currentTimeRef.current = video.currentTime;
-      resumePlaybackRef.current = !video.paused;
-    }
-    sourceChangingRef.current = true;
-    setVideoMode(mode);
-  }, [videoMode]);
+  const switchMode = useCallback(
+    (mode: VideoMode) => {
+      if (mode === videoMode) return;
+      const video = videoRef.current;
+      if (video && video.readyState >= 1) {
+        currentTimeRef.current = video.currentTime;
+        resumePlaybackRef.current = !video.paused;
+      }
+      sourceChangingRef.current = true;
+      setVideoMode(mode);
+    },
+    [videoMode]
+  );
 
   const handleLoadedMetadata = useCallback(
     (video: HTMLVideoElement) => {
-      const maxDuration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationSeconds;
-      const restored = Math.min(currentTimeRef.current, maxDuration);
+      const maxDuration =
+        Number.isFinite(video.duration) && video.duration > 0 ? video.duration : durationSeconds;
+      const restored = Math.max(0, Math.min(currentTimeRef.current, maxDuration));
       video.currentTime = restored;
       currentTimeRef.current = restored;
-      onTimeChange(restored);
+      onTimeChangeRef.current(restored);
       sourceChangingRef.current = false;
       if (resumePlaybackRef.current) {
         resumePlaybackRef.current = false;
         void video.play().catch(() => undefined);
       }
     },
-    [durationSeconds, onTimeChange]
+    [durationSeconds]
   );
 
-  const handleTimeSync = useCallback(
-    (videoTime: number) => {
-      if (sourceChangingRef.current) return;
-      currentTimeRef.current = videoTime;
-      onTimeChange(videoTime);
-    },
-    [onTimeChange]
-  );
+  const handleTimeSync = useCallback((videoTime: number) => {
+    if (sourceChangingRef.current) return;
+    currentTimeRef.current = videoTime;
+    onTimeChangeRef.current(videoTime);
+  }, []);
 
   return {
     videoRef,

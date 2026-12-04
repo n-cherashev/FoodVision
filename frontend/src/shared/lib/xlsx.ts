@@ -118,13 +118,13 @@ export function buildXlsxWorkbook(sheets: XlsxSheet[]): Blob {
     '<cellXfs count="2"><xf fontId="0" fillId="0" borderId="0" xfId="0"/><xf fontId="1" fillId="2" borderId="0" xfId="0" applyFill="1" applyFont="1"/></cellXfs>' +
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>';
 
-  const chunks: BlobPart[] = [];
-  const central: Uint8Array[] = [];
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  const central: Uint8Array<ArrayBuffer>[] = [];
   let offset = 0;
 
   for (const [name, body] of Object.entries(files)) {
-    const nameBytes = encoder.encode(name);
-    const bodyBytes = encoder.encode(body);
+    const nameBytes = encoder.encode(name) as Uint8Array<ArrayBuffer>;
+    const bodyBytes = encoder.encode(body) as Uint8Array<ArrayBuffer>;
     const crc = crc32(bodyBytes);
 
     const localHeader = new Uint8Array([
@@ -138,7 +138,7 @@ export function buildXlsxWorkbook(sheets: XlsxSheet[]): Blob {
       ...u16(nameBytes.length),
       0, 0,
       ...nameBytes,
-    ]);
+    ]) as Uint8Array<ArrayBuffer>;
 
     chunks.push(localHeader, bodyBytes);
 
@@ -156,7 +156,7 @@ export function buildXlsxWorkbook(sheets: XlsxSheet[]): Blob {
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         ...u32(offset),
         ...nameBytes,
-      ])
+      ]) as Uint8Array<ArrayBuffer>
     );
 
     offset += localHeader.length + bodyBytes.length;
@@ -171,7 +171,7 @@ export function buildXlsxWorkbook(sheets: XlsxSheet[]): Blob {
     ...u32(centralSize),
     ...u32(offset),
     0, 0,
-  ]);
+  ]) as Uint8Array<ArrayBuffer>;
 
   return new Blob([...chunks, ...central, endRecord], {
     type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",

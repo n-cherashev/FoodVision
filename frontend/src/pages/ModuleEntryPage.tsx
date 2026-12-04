@@ -1,3 +1,4 @@
+import type { ComponentType } from "react";
 import type { ModuleId } from "@/shared/api/contracts";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
@@ -7,7 +8,7 @@ import { ServicePage } from "@/pages/ServicePage";
 import { OccupancyPage } from "@/pages/OccupancyPage";
 import { StaffPage } from "@/pages/StaffPage";
 
-const MODULE_COMPONENTS: Record<ModuleId, () => JSX.Element> = {
+const MODULE_COMPONENTS: Record<ModuleId, ComponentType> = {
   tables: TablesPage,
   service: ServicePage,
   occupancy: OccupancyPage,

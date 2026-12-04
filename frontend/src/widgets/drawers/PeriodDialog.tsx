@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { PeriodPreset } from "@/shared/api/contracts";
 import { ModalDialog } from "@/shared/ui/Dialog";
 import { Icon } from "@/shared/ui/Icon";
@@ -26,6 +26,13 @@ export function PeriodDialog({
 }: PeriodDialogProps) {
   const [fromVal, setFromVal] = useState(from || "2026-11-28");
   const [toVal, setToVal] = useState(to || "2026-12-04");
+
+  useEffect(() => {
+    if (open) {
+      setFromVal(from || "2026-11-28");
+      setToVal(to || "2026-12-04");
+    }
+  }, [open, from, to]);
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();

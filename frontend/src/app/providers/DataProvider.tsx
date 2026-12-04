@@ -128,7 +128,7 @@ export function DataProvider({
     (email: string, password: string) => {
       const nextUser = dataSource.loginWithCredentials(email, password);
       setUser(nextUser);
-      go("home", { restaurant: nextUser.defaultVenue === "all" ? "pat" : nextUser.defaultVenue });
+      go("home", { restaurant: nextUser.defaultVenue });
       showToast(`Добро пожаловать, ${nextUser.name}`);
     },
     [dataSource, go, showToast]
@@ -138,7 +138,7 @@ export function DataProvider({
     (userId: string) => {
       const nextUser = dataSource.loginAsPreset(userId);
       setUser(nextUser);
-      go("home", { restaurant: nextUser.defaultVenue === "all" ? "pat" : nextUser.defaultVenue });
+      go("home", { restaurant: nextUser.defaultVenue });
       showToast(`Вы вошли как ${nextUser.name}`);
     },
     [dataSource, go, showToast]
