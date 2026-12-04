@@ -31,6 +31,9 @@ Thumbs.db
 /frontend/node_modules/
 /frontend/dist/
 /frontend/*.tsbuildinfo
+/old-frontend/node_modules/
+/old-frontend/dist/
+/old-frontend/*.tsbuildinfo
 /.playwright-mcp/
 
 # Local PostgreSQL configuration (credentials)
