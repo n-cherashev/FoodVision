@@ -15,6 +15,7 @@ from ultralytics import YOLO
 from config import settings
 from counting.logged_count import LoggedCount
 from database.repository import (
+    insert_occupancy_snapshot,
     load_active_zones,
     sync_session_service_metrics,
     sync_table_state,
@@ -111,6 +112,7 @@ class VideoProcessor:
         device: str | None = None,
         inference_stride: int | None = None,
         async_inference: bool | None = None,
+        sla_wait_seconds: float | None = None,
     ):
         configure_torch_threads(getattr(settings, "TORCH_NUM_THREADS", 0))
         resolved_device = resolve_device(str(device or getattr(settings, "DEVICE", "auto")))
@@ -130,6 +132,8 @@ class VideoProcessor:
             else None
         )
         self._pending_inference: Future[tuple[Any, ...]] | None = None
+        self._inference_generation: int = 0
+        self._pending_generation: int = 0
 
         self.restaurant_id = restaurant_id
         self.session_id = session_id or settings.SESSION_ID
@@ -158,8 +162,14 @@ class VideoProcessor:
         self._last_synced_counts: dict[str, int] = {}
         self._last_synced_states: dict[str, str] = {}
         self._last_sync_time: float = 0.0
+        self._last_snapshot_time: float = 0.0
+        self._last_snapshot_signature: tuple[int, int] | None = None
+        self._sla_wait_seconds: float = (
+            float(sla_wait_seconds) if sla_wait_seconds is not None else float(settings.SLA_WAIT_SECONDS)
+        )
         self._run_start_video_time: float | None = None
         self._last_dish_check_time: float | None = None
+        self._pose_steps_since_dish: int = 0
         self._last_dishes_by_table: dict[str, bool] = {}
         self._frame_counter: int = 0
         self._cached_inference: tuple | None = None
@@ -235,7 +245,7 @@ class VideoProcessor:
                 seat_confirm_seconds=settings.SEAT_CONFIRM_SECONDS,
                 approach_min_seconds=settings.APPROACH_MIN_SECONDS,
                 approach_leave_grace_seconds=settings.APPROACH_LEAVE_GRACE_SECONDS,
-                sla_wait_seconds=settings.SLA_WAIT_SECONDS,
+                sla_wait_seconds=self._sla_wait_seconds,
                 departure_confirm_seconds=settings.DEPARTURE_CONFIRM_SECONDS,
                 cleaning_min_seconds=settings.CLEANING_MIN_SECONDS,
             )
@@ -248,11 +258,13 @@ class VideoProcessor:
         )
         self._run_start_video_time = None
         self._last_dish_check_time = None
+        self._pose_steps_since_dish = 0
         self._last_dishes_by_table = {config["name"]: False for config in zones_config}
         self._last_synced_counts = {}
         self._last_synced_states = {}
         self._frame_counter = 0
         self._cached_inference = None
+        self._inference_generation += 1
 
     def begin_run(self) -> None:
         """Called once when a processing run starts (or loops)."""
@@ -263,12 +275,16 @@ class VideoProcessor:
             machine.reset()
         self._run_start_video_time = None
         self._last_dish_check_time = None
+        self._pose_steps_since_dish = 0
         self._last_dishes_by_table = {zone["name"]: False for zone in self.zones}
         self._last_synced_counts = {}
         self._last_synced_states = {}
         self._last_sync_time = 0.0
+        self._last_snapshot_time = 0.0
+        self._last_snapshot_signature = None
         self._frame_counter = 0
         self._cached_inference = None
+        self._inference_generation += 1
 
     def close(self) -> None:
         """Release any background inference executor held by this processor."""
@@ -295,8 +311,15 @@ class VideoProcessor:
         delta = video_time - self._last_dish_check_time
         in_bootstrap = (video_time - self._run_start_video_time) <= settings.DISH_BOOTSTRAP_SECONDS
         if in_bootstrap:
-            return delta >= settings.DISH_BOOTSTRAP_INTERVAL
-        return delta >= settings.DISH_CHECK_INTERVAL_SECONDS
+            if delta < settings.DISH_BOOTSTRAP_INTERVAL:
+                return False
+            # Avoid running DishDetector on consecutive inference steps when skipping frames.
+            return self._pose_steps_since_dish >= 1
+        if delta < settings.DISH_CHECK_INTERVAL_SECONDS:
+            return False
+        # Require at least 3 pose-only steps between dish checks so CPU frame-skipping
+        # cannot lock DishDetector into executing on every single step.
+        return self._pose_steps_since_dish >= 3
 
     def _assign_seated_to_tables(self, seated_detections: sv.Detections) -> dict[str, int]:
         raw_counts = {zone["name"]: 0 for zone in self.zones}
@@ -416,6 +439,9 @@ class VideoProcessor:
                     frame, self.zones
                 )
             self._last_dish_check_time = video_time
+            self._pose_steps_since_dish = 0
+        else:
+            self._pose_steps_since_dish += 1
 
         return (
             detections,
@@ -431,7 +457,9 @@ class VideoProcessor:
         if self.async_inference and self._inference_executor is not None:
             if self._pending_inference is not None and self._pending_inference.done():
                 try:
-                    self._cached_inference = self._pending_inference.result()
+                    result = self._pending_inference.result()
+                    if self._pending_generation == self._inference_generation:
+                        self._cached_inference = result
                 except Exception:
                     pass
                 finally:
@@ -440,6 +468,7 @@ class VideoProcessor:
             if self._cached_inference is None:
                 self._cached_inference = self._run_pose_and_dishes(frame, video_time)
             elif self._pending_inference is None:
+                self._pending_generation = self._inference_generation
                 self._pending_inference = self._inference_executor.submit(
                     self._run_pose_and_dishes,
                     frame.copy(),
@@ -587,4 +616,23 @@ class VideoProcessor:
             self._last_sync_time = now
 
         stats["seated_guests"] = sum(stats["table_counts"].values())
+        occupied_tables = sum(1 for c in stats["table_counts"].values() if c > 0)
+        total_tables = len(self.zones)
+        total_capacity = sum(int(z["max"]) for z in self.zones)
+        snap_sig = (int(stats["seated_guests"]), int(occupied_tables))
+        if (
+            self._last_snapshot_signature != snap_sig
+            or (now - self._last_snapshot_time) >= 2.0
+        ):
+            self._last_snapshot_signature = snap_sig
+            self._last_snapshot_time = now
+            insert_occupancy_snapshot(
+                restaurant_id=self.restaurant_id,
+                session_id=self.session_id,
+                video_time=video_time,
+                seated_guests=int(stats["seated_guests"]),
+                occupied_tables=occupied_tables,
+                total_tables=total_tables,
+                total_capacity=total_capacity,
+            )
         return annotated_frame, stats

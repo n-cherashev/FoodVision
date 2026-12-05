@@ -8,11 +8,8 @@ import type {
   RulesConfig,
   SavedPlan,
   SavedReport,
-  StaffMember,
   Venue,
-  VenueId,
   VenueScope,
-  VideoScenario,
 } from "@/shared/api/contracts";
 import { readStorage, removeStorage, writeStorage } from "@/shared/lib/storage";
 import {
@@ -20,17 +17,9 @@ import {
   CAMERAS,
   DEFAULT_RULES,
   MODULES,
-  STAFF_MEMBERS,
   VENUES,
   getScopeVenueIds,
 } from "@/shared/mocks/directory";
-import { CCTV_RESTAURANT_DEMO_SCENARIO } from "@/shared/mocks/scenarios/cctvRestaurantDemo";
-import { WAITER_LIFECYCLE_SCENARIO } from "@/shared/mocks/scenarios/waiterLifecycle";
-
-const SCENARIOS_BY_VENUE: Record<VenueId, VideoScenario> = {
-  pat: CCTV_RESTAURANT_DEMO_SCENARIO,
-  pok: WAITER_LIFECYCLE_SCENARIO,
-};
 
 export class MockDataSource implements AnalyticsDataSource {
   readonly mode = "mock" as const;
@@ -77,15 +66,6 @@ export class MockDataSource implements AnalyticsDataSource {
     return CAMERAS.filter(
       (c) => ids.includes(c.venueId) && (!moduleId || c.modules.includes(moduleId))
     );
-  }
-
-  getScenarioByVenue(venueId: VenueId): VideoScenario {
-    return SCENARIOS_BY_VENUE[venueId];
-  }
-
-  getStaff(venueScope: VenueScope): StaffMember[] {
-    const ids = getScopeVenueIds(venueScope);
-    return STAFF_MEMBERS.filter((member) => ids.includes(member.venue));
   }
 
   getDefaultRules(): RulesConfig {

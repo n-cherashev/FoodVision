@@ -1,25 +1,42 @@
-const HOURS = [10, 12, 14, 16, 18, 20, 21, 22];
-const DAYS = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"];
+import type { DailyHourlyRow } from "@/shared/api/contracts";
+import { EmptyState } from "@/shared/ui/EmptyState";
 
 interface WeeklyHeatmapProps {
+  rows: DailyHourlyRow[];
   onSelectHour: (hour: string) => void;
 }
 
-export function WeeklyHeatmap({ onSelectHour }: WeeklyHeatmapProps) {
+export function WeeklyHeatmap({ rows, onSelectHour }: WeeklyHeatmapProps) {
+  if (rows.length === 0) {
+    return (
+      <div className="panel-body">
+        <EmptyState
+          iconName="chart"
+          title="Пока нет данных за выбранные дни"
+          description="Запустите наблюдение за камерой, чтобы система зафиксировала фактическую загрузку по часам."
+        />
+      </div>
+    );
+  }
+
+  const hours = rows[0].hours;
+
   return (
     <div className="panel-body">
-      <div className="heatmap">
+      <div
+        className="heatmap"
+        style={{
+          gridTemplateColumns: `76px repeat(${hours.length}, minmax(26px, 1fr))`,
+        }}
+      >
         <span />
-        {HOURS.map((h) => (
-          <span key={h}>{h}</span>
+        {hours.map((h) => (
+          <span key={h.hour} style={{ textAlign: "center" }}>
+            {h.hour}
+          </span>
         ))}
-        {DAYS.map((day, dIdx) => (
-          <FragmentRow
-            key={day}
-            day={day}
-            dayIndex={dIdx}
-            onSelectHour={onSelectHour}
-          />
+        {rows.map((row) => (
+          <DayRow key={row.date} row={row} onSelectHour={onSelectHour} />
         ))}
       </div>
       <div className="legend" style={{ marginTop: 15 }}>
@@ -35,32 +52,31 @@ export function WeeklyHeatmap({ onSelectHour }: WeeklyHeatmapProps) {
   );
 }
 
-function FragmentRow({
-  day,
-  dayIndex,
+function DayRow({
+  row,
   onSelectHour,
 }: {
-  day: string;
-  dayIndex: number;
+  row: DailyHourlyRow;
   onSelectHour: (hour: string) => void;
 }) {
   return (
     <>
-      <span>{day}</span>
-      {HOURS.map((h, i) => {
-        const value = 15 + ((dayIndex * 13 + i * 9) % 65);
-        const level = Math.ceil(value / 20);
-        const targetHour = h === 21 || h === 22 ? "20" : String(h);
+      <span>{row.dayLabel}</span>
+      {row.hours.map((h) => {
+        const level = h.hasData ? Math.min(4, Math.max(1, Math.ceil(h.occupancyPct / 25))) : 0;
+        const title = h.hasData
+          ? `${row.dayLabel} · ${h.label} · ${h.occupancyPct}% (макс. ${h.maxGuests}, ср. ${h.avgGuests} гост.)`
+          : `${row.dayLabel} · ${h.label} · нет наблюдений`;
         return (
           <button
-            key={`${day}-${h}`}
+            key={`${row.date}-${h.hour}`}
             type="button"
-            className={`heat-${level}`}
-            aria-label={`${day}, ${h}:00, загрузка ${value}%`}
-            title={`${day} · ${h}:00 · ${value}%`}
-            onClick={() => onSelectHour(targetHour)}
+            className={level > 0 ? `heat-${level}` : "empty"}
+            aria-label={title}
+            title={title}
+            onClick={() => onSelectHour(String(h.hour))}
           >
-            {value}
+            {h.hasData ? `${h.occupancyPct}%` : "—"}
           </button>
         );
       })}

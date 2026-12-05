@@ -12,17 +12,20 @@ import type {
   AnalyticsDataSource,
   AuthUser,
   Camera,
+  DailyHourlyRow,
   EventReview,
+  HourlyOccupancyPoint,
   ModuleId,
   ModuleMeta,
+  OccupancySessionItem,
   OperationalEvent,
   RulesConfig,
   SavedPlan,
   SavedReport,
-  StaffMember,
   TableEntity,
   Venue,
   VenueId,
+  VenueMetricsSummary,
   VideoScenario,
 } from "@/shared/api/contracts";
 import {
@@ -44,7 +47,6 @@ import { useRouter } from "@/app/router/RouterContext";
 
 export type ActiveModal =
   | { type: "table"; venue: VenueId; tableId: number }
-  | { type: "person"; personId: string }
   | { type: "event"; eventId: string }
   | { type: "zones"; venue: VenueId; cameraId: string }
   | { type: "period" }
@@ -67,12 +69,15 @@ interface DataContextValue {
   modules: Record<ModuleId, ModuleMeta>;
   venues: Venue[];
   cameras: Camera[];
-  staff: StaffMember[];
   rules: RulesConfig;
   reviews: Record<string, EventReview>;
   plans: SavedPlan[];
   reports: SavedReport[];
   scenariosByVenue: Record<VenueId, VideoScenario>;
+  hourlyOccupancyByVenue: Record<VenueId, HourlyOccupancyPoint[]>;
+  heatmapByVenue: Record<VenueId, DailyHourlyRow[]>;
+  summaryByVenue: Record<VenueId, VenueMetricsSummary>;
+  sessionsByVenue: Record<VenueId, OccupancySessionItem[]>;
   videoTimes: Record<VenueId, number>;
   setVideoTime: (venue: VenueId, seconds: number) => void;
   allTables: TableEntity[];
@@ -84,7 +89,6 @@ interface DataContextValue {
   saveReport: (report: SavedReport) => void;
   activeModal: ActiveModal;
   openTableModal: (venue: VenueId, tableId: number) => void;
-  openPersonModal: (personId: string) => void;
   openEventModal: (eventId: string) => void;
   openPeriodModal: () => void;
   openAssistantModal: () => void;
@@ -95,17 +99,31 @@ interface DataContextValue {
 
 const DataContext = createContext<DataContextValue | null>(null);
 
+const EMPTY_SUMMARY: VenueMetricsSummary = {
+  peakGuests: 0,
+  totalVisits: 0,
+  completedVisits: 0,
+  avgVisitSeconds: null,
+  avgFirstContactSeconds: null,
+  avgCleaningSeconds: null,
+  totalApproaches: 0,
+  slaViolationsCount: 0,
+  hasPosData: false,
+  avgOrderToFoodSeconds: null,
+  avgBillToCloseSeconds: null,
+};
+
 function makeFallbackScenario(venueId: VenueId): VideoScenario {
-  const isPok = venueId === "pok";
+  const isPat = venueId === "pat";
   return {
-    id: isPok ? "waiter_lifecycle" : "cctv_restaurant_demo",
+    id: isPat ? "waiter_lifecycle" : "cctv_restaurant_demo",
     venueId,
     cameraId: "hall-01",
-    title: isPok ? "Основной зал · На Покровке" : "Основной зал · На Патриарших",
-    subtitle: isPok
+    title: isPat ? "Основной зал · На Патриарших" : "Основной зал · На Покровке",
+    subtitle: isPat
       ? "waiter_table_lifecycle_1080p.mp4 · ожидание подключения"
       : "cctv_restaurant_demo.mp4 · ожидание подключения",
-    durationSeconds: isPok ? 112.5 : 43.43,
+    durationSeconds: isPat ? 112.5 : 43.43,
     defaultPreviewSeconds: 0,
     sourceUrl: getCameraVideoUrl(venueId, "hall-01"),
     processedUrl: getCameraVideoUrl(venueId, "hall-01"),
@@ -114,7 +132,7 @@ function makeFallbackScenario(venueId: VenueId): VideoScenario {
     zonesCount: 0,
     videoTime: 0,
     posterUrl: `${import.meta.env.BASE_URL}demo/${
-      isPok ? "waiter_table_lifecycle_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
+      isPat ? "waiter_table_lifecycle_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
     }`,
     totalSeats: 0,
     evaluateAt: () => ({
@@ -135,14 +153,14 @@ export function DataProvider({
   dataSource?: AnalyticsDataSource;
   children: ReactNode;
 }) {
-  const { restaurant, go, page } = useRouter();
+  const { restaurant, period, params, go, page } = useRouter();
+  const fromParam = params.get("from");
+  const toParam = params.get("to");
 
   const [user, setUser] = useState<AuthUser | null>(() => dataSource.getStoredSession());
-  const [rules, setRules] = useState<RulesConfig>(() => dataSource.getRules());
-  const [reviews, setReviews] = useState<Record<string, EventReview>>(() =>
-    dataSource.getReviews()
-  );
-  const [plans, setPlans] = useState<SavedPlan[]>(() => dataSource.getPlans());
+  const [rules, setRules] = useState<RulesConfig>(() => dataSource.getDefaultRules());
+  const [reviews, setReviews] = useState<Record<string, EventReview>>({});
+  const [plans, setPlans] = useState<SavedPlan[]>([]);
   const [reports, setReports] = useState<SavedReport[]>(() => dataSource.getReports());
 
   const [overview, setOverview] = useState<BackendOverviewDto | null>(null);
@@ -168,7 +186,11 @@ export function DataProvider({
 
   const refreshPlatform = useCallback(async () => {
     try {
-      const next = await fetchPlatformOverview();
+      const next = await fetchPlatformOverview({
+        period,
+        from: fromParam,
+        to: toParam,
+      });
       setOverview(next);
       setRules(next.rules);
       setReviews(next.reviews);
@@ -189,7 +211,7 @@ export function DataProvider({
       setBackendConnected(false);
       setBackendError(err instanceof Error ? err.message : "Нет связи с backend");
     }
-  }, []);
+  }, [fromParam, period, toParam]);
 
   useEffect(() => {
     void refreshPlatform();
@@ -215,6 +237,13 @@ export function DataProvider({
         } as Record<VenueId, VideoScenario>,
         allTables: [] as TableEntity[],
         allEvents: [] as OperationalEvent[],
+        hourlyOccupancyByVenue: { pat: [], pok: [] } as Record<VenueId, HourlyOccupancyPoint[]>,
+        heatmapByVenue: { pat: [], pok: [] } as Record<VenueId, DailyHourlyRow[]>,
+        summaryByVenue: {
+          pat: EMPTY_SUMMARY,
+          pok: EMPTY_SUMMARY,
+        } as Record<VenueId, VenueMetricsSummary>,
+        sessionsByVenue: { pat: [], pok: [] } as Record<VenueId, OccupancySessionItem[]>,
       };
     }
     return mapOverviewToFrontendState(overview, rules);
@@ -297,7 +326,6 @@ export function DataProvider({
 
   const modules = useMemo(() => dataSource.getModules(), [dataSource]);
   const authPresets = useMemo(() => dataSource.getAuthPresets(), [dataSource]);
-  const staff = useMemo(() => dataSource.getStaff(restaurant), [dataSource, restaurant]);
 
   const saveRules = useCallback(
     (next: RulesConfig) => {
@@ -308,11 +336,10 @@ export function DataProvider({
           showToast("Нормативы сохранены в БД");
         })
         .catch(() => {
-          dataSource.saveRules(next);
-          showToast("Нормативы сохранены локально");
+          showToast("Не удалось сохранить нормативы в БД");
         });
     },
-    [dataSource, showToast]
+    [showToast]
   );
 
   const restoreRules = useCallback(() => {
@@ -322,11 +349,9 @@ export function DataProvider({
         showToast("Исходные нормативы восстановлены");
       })
       .catch(() => {
-        const defaults = dataSource.resetRules();
-        setRules(defaults);
-        showToast("Исходные нормативы восстановлены");
+        showToast("Не удалось восстановить нормативы");
       });
-  }, [dataSource, showToast]);
+  }, [showToast]);
 
   const saveReview = useCallback(
     (eventId: string, review: EventReview) => {
@@ -337,12 +362,10 @@ export function DataProvider({
           showToast("Решение сохранено в БД");
         })
         .catch(() => {
-          const next = dataSource.saveReview(eventId, review);
-          setReviews(next);
-          showToast("Решение сохранено локально");
+          showToast("Не удалось сохранить решение в БД");
         });
     },
-    [dataSource, showToast]
+    [showToast]
   );
 
   const savePlan = useCallback(
@@ -353,12 +376,10 @@ export function DataProvider({
           showToast("План смены сохранён в БД");
         })
         .catch(() => {
-          const next = dataSource.savePlan(plan);
-          setPlans(next);
-          showToast("План смены сохранён локально");
+          showToast("Не удалось сохранить план смены в БД");
         });
     },
-    [dataSource, showToast]
+    [showToast]
   );
 
   const saveReport = useCallback(
@@ -388,12 +409,15 @@ export function DataProvider({
       modules,
       venues: mapped.venues,
       cameras,
-      staff,
       rules,
       reviews,
       plans,
       reports,
       scenariosByVenue: mapped.scenariosByVenue,
+      hourlyOccupancyByVenue: mapped.hourlyOccupancyByVenue,
+      heatmapByVenue: mapped.heatmapByVenue,
+      summaryByVenue: mapped.summaryByVenue,
+      sessionsByVenue: mapped.sessionsByVenue,
       videoTimes,
       setVideoTime,
       allTables: scopedTables,
@@ -405,7 +429,6 @@ export function DataProvider({
       saveReport,
       activeModal,
       openTableModal: (venue, tableId) => setActiveModal({ type: "table", venue, tableId }),
-      openPersonModal: (personId) => setActiveModal({ type: "person", personId }),
       openEventModal: (eventId) => setActiveModal({ type: "event", eventId }),
       openPeriodModal: () => setActiveModal({ type: "period" }),
       openAssistantModal: () => setActiveModal({ type: "assistant" }),
@@ -428,8 +451,11 @@ export function DataProvider({
       modules,
       mapped.venues,
       mapped.scenariosByVenue,
+      mapped.hourlyOccupancyByVenue,
+      mapped.heatmapByVenue,
+      mapped.summaryByVenue,
+      mapped.sessionsByVenue,
       cameras,
-      staff,
       rules,
       reviews,
       plans,

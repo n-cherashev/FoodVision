@@ -1,7 +1,7 @@
 import type { IconName } from "@/shared/ui/Icon";
 import type { XlsxSheet } from "@/shared/lib/xlsx";
 
-export type ModuleId = "tables" | "service" | "occupancy" | "staff";
+export type ModuleId = "tables" | "service" | "occupancy";
 export type VenueId = "pat" | "pok";
 export type VenueScope = VenueId | "all";
 export type PeriodPreset = "today" | "yesterday" | "week" | "custom";
@@ -107,7 +107,7 @@ export interface VideoScenarioEvent {
   person: string;
   actual: number;
   normKey: keyof RulesConfig;
-  unit: "мин" | "сек" | "гостей";
+  unit: "мин" | "сек" | "гостей" | "подход";
   type: string;
   icon: IconName;
   color: "amber" | "red" | "blue";
@@ -217,6 +217,51 @@ export interface SavedReport {
   sheets: XlsxSheet[];
 }
 
+export interface HourlyOccupancyPoint {
+  hour: number;
+  label: string;
+  avgGuests: number;
+  maxGuests: number;
+  occupancyPct: number;
+  samplesCount: number;
+  hasData: boolean;
+}
+
+export interface DailyHourlyRow {
+  date: string;
+  dayLabel: string;
+  totalCapacity: number;
+  hours: HourlyOccupancyPoint[];
+}
+
+export interface VenueMetricsSummary {
+  peakGuests: number;
+  totalVisits: number;
+  completedVisits: number;
+  avgVisitSeconds: number | null;
+  avgFirstContactSeconds: number | null;
+  avgCleaningSeconds: number | null;
+  totalApproaches: number;
+  slaViolationsCount: number;
+  hasPosData: boolean;
+  avgOrderToFoodSeconds: number | null;
+  avgBillToCloseSeconds: number | null;
+}
+
+export interface OccupancySessionItem {
+  id: number;
+  tableId: string;
+  restaurantId: string;
+  sessionId: string;
+  startedAt: number;
+  endedAt: number | null;
+  maxPeople: number;
+  firstContactAt: number | null;
+  staffVisitsCount: number;
+  slaViolated: boolean;
+  cleaningDurationSeconds: number | null;
+}
+
 export interface AnalyticsDataSource {
   readonly mode: "mock" | "remote";
   getAuthPresets(): AuthUser[];
@@ -227,8 +272,6 @@ export interface AnalyticsDataSource {
   getModules(): Record<ModuleId, ModuleMeta>;
   getVenues(): Venue[];
   getCameras(venueScope: VenueScope, moduleId?: ModuleId): Camera[];
-  getScenarioByVenue(venueId: VenueId): VideoScenario;
-  getStaff(venueScope: VenueScope): StaffMember[];
   getDefaultRules(): RulesConfig;
   getRules(): RulesConfig;
   saveRules(rules: RulesConfig): void;

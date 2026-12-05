@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import type { VenueId } from "@/shared/api/contracts";
 import { filterOperationalEvents } from "@/entities/event/model";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
-import { formatVideoSeconds } from "@/shared/lib/format";
+import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { Badge } from "@/shared/ui/Badge";
 import { FilterBar } from "@/shared/ui/FilterBar";
 import { Icon } from "@/shared/ui/Icon";
@@ -21,21 +21,25 @@ export function ServicePage() {
     modules,
     cameras,
     scenariosByVenue,
+    hourlyOccupancyByVenue,
+    summaryByVenue,
+    sessionsByVenue,
     videoTimes,
     setVideoTime,
     rules,
     reviews,
-    staff,
     allEvents,
     openTableModal,
-    openEventModal,
     saveReport,
+    openEventModal,
   } = useAppData();
 
   const venueId: VenueId = restaurant === "pok" ? "pok" : "pat";
   const scenario = scenariosByVenue[venueId];
   const currentTime = videoTimes[venueId];
   const evaluation = scenario.evaluateAt(currentTime, rules);
+  const summary = summaryByVenue[venueId];
+  const sessions = sessionsByVenue[venueId] ?? [];
 
   const stageFilter = params.get("stage") ?? "";
   const onlyDelays = params.get("delays") === "1";
@@ -56,9 +60,18 @@ export function ServicePage() {
     camera: activeCamera?.id ?? null,
   });
 
-  const avgApproachDisplay = evaluation.avgApproachMinutes
-    ? `${String(evaluation.avgApproachMinutes).replace(".", ",")} мин`
-    : "—";
+  const avgApproachMinutes =
+    summary.avgFirstContactSeconds !== null
+      ? Math.round((summary.avgFirstContactSeconds / 60) * 10) / 10
+      : null;
+  const avgCleaningMinutes =
+    summary.avgCleaningSeconds !== null
+      ? Math.round((summary.avgCleaningSeconds / 60) * 10) / 10
+      : null;
+  const avgVisitMinutes =
+    summary.avgVisitSeconds !== null
+      ? Math.round((summary.avgVisitSeconds / 60) * 10) / 10
+      : null;
 
   function handleExport() {
     const report = createAndDownloadReport({
@@ -71,12 +84,55 @@ export function ServicePage() {
       dataDate,
       cameraId: activeCamera?.id ?? "hall-01",
       tables: evaluation.tables,
-      staff,
+      hourlyOccupancy: hourlyOccupancyByVenue[venueId] ?? [],
       events: allEvents,
       reviews,
       rules,
     });
     saveReport(report);
+  }
+
+  const stageRows: Array<{
+    label: string;
+    valueSeconds: number | null;
+    normMinutes: number | null;
+    scaleMinutes: number;
+  }> = [
+    {
+      label: "Посадка → первый подход",
+      valueSeconds: summary.avgFirstContactSeconds,
+      normMinutes: rules.approach,
+      scaleMinutes: Math.max(5, rules.approach * 2),
+    },
+    {
+      label: "Длительность визита",
+      valueSeconds: summary.avgVisitSeconds,
+      normMinutes: null,
+      scaleMinutes: 60,
+    },
+    {
+      label: "Длительность уборки",
+      valueSeconds: summary.avgCleaningSeconds,
+      normMinutes: rules.clean,
+      scaleMinutes: Math.max(10, rules.clean * 2),
+    },
+  ];
+
+  if (summary.hasPosData) {
+    stageRows.push(
+      {
+        label: "Заказ → первое блюдо (POS)",
+        valueSeconds: summary.avgOrderToFoodSeconds,
+        normMinutes: rules.food,
+        scaleMinutes: 30,
+      },
+      {
+        label: "Запрос счёта → расчёт (POS)",
+        valueSeconds: summary.avgBillToCloseSeconds,
+        normMinutes: rules.bill,
+        scaleMinutes: 15,
+      }
+    );
   }
 
   return (
@@ -135,8 +191,7 @@ export function ServicePage() {
           >
             <option value="">Все этапы</option>
             <option value="approach">Первый подход</option>
-            <option value="food">Первое блюдо</option>
-            <option value="bill">Расчёт</option>
+            <option value="clean">Уборка</option>
           </select>
         </label>
       </FilterBar>
@@ -145,26 +200,28 @@ export function ServicePage() {
         items={[
           {
             label: "До первого подхода",
-            value: avgApproachDisplay,
-            sub: `Норматив — ${rules.approach} минуты`,
-            tone: evaluation.avgApproachMinutes > rules.approach ? "warn" : "good",
+            value: formatDurationRu(summary.avgFirstContactSeconds),
+            sub: `Норматив — ${rules.approach} мин`,
+            tone:
+              avgApproachMinutes !== null && avgApproachMinutes > rules.approach
+                ? "warn"
+                : "good",
           },
           {
-            label: "Заказ → первое блюдо",
-            value: "16,4 мин",
-            sub: `Норматив — ${rules.food} минут`,
-            tone: "good",
+            label: "Средняя длительность визита",
+            value: formatDurationRu(summary.avgVisitSeconds),
+            sub: `Завершённых визитов: ${summary.completedVisits}`,
           },
           {
-            label: "Запрос счёта → расчёт",
-            value: "4,0 мин",
-            sub: `Норматив — ${rules.bill} минут`,
-            tone: "good",
+            label: "Подходов персонала",
+            value: summary.totalApproaches,
+            sub: `Всего посадок: ${summary.totalVisits} · нарушений SLA: ${summary.slaViolationsCount}`,
+            tone: summary.slaViolationsCount > 0 ? "warn" : "good",
           },
           {
             label: "Посадок в работе",
             value: occupiedTables.length,
-            sub: "Занятые столы по текущему фильтру",
+            sub: "Занято на текущей секунде",
           },
         ]}
       />
@@ -172,35 +229,51 @@ export function ServicePage() {
       <div className="module-workspace">
         <Panel
           title="Время по этапам"
-          subtitle="Средние значения за выбранный период"
-          note="Момент заказа и запроса счёта сопоставляется с данными POS. Подходы и посадки определяются по видео."
+          subtitle="Средние фактические значения из БД по видеоаналитике"
+          note={
+            summary.hasPosData
+              ? "Этапы заказа и расчёта получены из модуля заказов (POS)."
+              : "Модуль POS-заказов не содержит записей для этой сессии — отображаются только этапы CV-аналитики."
+          }
         >
           <div className="stage-bars">
-            {[
-              ["Посадка → первый подход", Math.max(0.3, evaluation.avgApproachMinutes || 1.5), rules.approach],
-              ["Заказ → первое блюдо", 16.4, rules.food],
-              ["Запрос счёта → расчёт", 4.0, rules.bill],
-            ].map(([label, val, norm]) => {
-              const numVal = Number(val);
-              const numNorm = Number(norm);
+            {stageRows.map((row) => {
+              const mins =
+                row.valueSeconds !== null ? row.valueSeconds / 60 : null;
+              const isLate =
+                mins !== null && row.normMinutes !== null && mins > row.normMinutes;
               return (
-                <div className="stage-row" key={String(label)}>
+                <div className="stage-row" key={row.label}>
                   <div className="spread small">
-                    <span>{label}</span>
-                    <strong>{String(numVal).replace(".", ",")} мин</strong>
+                    <span>{row.label}</span>
+                    <strong>{formatDurationRu(row.valueSeconds)}</strong>
                   </div>
                   <div className="bar">
-                    <span
-                      className={numVal > numNorm ? "late" : ""}
-                      style={{ width: `${Math.min(100, (numVal / 30) * 100)}%` }}
-                    />
-                    <i
-                      className="threshold"
-                      style={{ left: `${Math.min(100, (numNorm / 30) * 100)}%` }}
-                      title={`Норматив ${numNorm} мин`}
-                    />
+                    {mins !== null ? (
+                      <span
+                        className={isLate ? "late" : ""}
+                        style={{
+                          width: `${Math.min(100, Math.max(2, (mins / row.scaleMinutes) * 100))}%`,
+                        }}
+                      />
+                    ) : null}
+                    {row.normMinutes !== null ? (
+                      <i
+                        className="threshold"
+                        style={{
+                          left: `${Math.min(100, (row.normMinutes / row.scaleMinutes) * 100)}%`,
+                        }}
+                        title={`Норматив ${row.normMinutes} мин`}
+                      />
+                    ) : null}
                   </div>
-                  <small className="muted">Норматив — {numNorm} мин</small>
+                  <small className="muted">
+                    {row.normMinutes !== null
+                      ? `Норматив — ${row.normMinutes} мин`
+                      : avgVisitMinutes !== null
+                        ? `Среднее — ${String(avgVisitMinutes).replace(".", ",")} мин`
+                        : "По завершённым сессиям"}
+                  </small>
                 </div>
               );
             })}
@@ -222,16 +295,16 @@ export function ServicePage() {
         </Panel>
       </div>
 
-      <div style={{ marginTop: 22 }}>
-        <Panel title="Текущие посадки" subtitle="Занятые столы на текущей секунде видео">
+      <div className="two-col" style={{ marginTop: 22 }}>
+        <Panel title="Текущие посадки" subtitle="Занятые столы в реальном времени">
           <div className="table-wrap">
-            <table className="data-table">
+            <table className="data-table compact-table">
               <thead>
                 <tr>
                   <th>Стол</th>
                   <th>Гостей</th>
                   <th>Первый подход</th>
-                  <th>Подходов персонала</th>
+                  <th>Подходов</th>
                   <th>Ожидание</th>
                   <th />
                 </tr>
@@ -248,13 +321,13 @@ export function ServicePage() {
                       </td>
                       <td>
                         {t.firstContactSeconds !== null ? (
-                          <Badge color="green">{formatVideoSeconds(t.firstContactSeconds)}</Badge>
+                          <Badge color="green">{formatDurationRu(t.firstContactSeconds)}</Badge>
                         ) : (
                           <Badge color="amber">Ожидает подхода</Badge>
                         )}
                       </td>
                       <td>{t.staffVisitsCount}</td>
-                      <td>{formatVideoSeconds(t.waitingSeconds)}</td>
+                      <td>{formatDurationRu(t.waitingSeconds)}</td>
                       <td>
                         <button
                           type="button"
@@ -268,7 +341,55 @@ export function ServicePage() {
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={6}>Посадок по выбранным условиям нет.</td>
+                    <td colSpan={6}>Сейчас занятых столов нет.</td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Panel>
+
+        <Panel title="История визитов (сессии)" subtitle="Фактические посадки, зафиксированные в БД">
+          <div className="table-wrap">
+            <table className="data-table compact-table">
+              <thead>
+                <tr>
+                  <th>Стол</th>
+                  <th>Макс. гостей</th>
+                  <th>Интервал ролика</th>
+                  <th>1-й подход</th>
+                  <th>Подходов</th>
+                  <th>Уборка</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sessions.length ? (
+                  sessions.slice(0, 8).map((s) => (
+                    <tr key={s.id}>
+                      <td>
+                        <strong>{s.tableId}</strong>
+                      </td>
+                      <td>{s.maxPeople}</td>
+                      <td className="num">
+                        {formatVideoSeconds(s.startedAt)} –{" "}
+                        {s.endedAt !== null ? formatVideoSeconds(s.endedAt) : "активно"}
+                      </td>
+                      <td>
+                        {s.firstContactAt !== null ? (
+                          <Badge color={s.slaViolated ? "red" : "green"}>
+                            {formatDurationRu(s.firstContactAt)}
+                          </Badge>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                      <td>{s.staffVisitsCount}</td>
+                      <td>{formatDurationRu(s.cleaningDurationSeconds)}</td>
+                    </tr>
+                  ))
+                ) : (
+                  <tr>
+                    <td colSpan={6}>Зафиксированных визитов пока нет.</td>
                   </tr>
                 )}
               </tbody>

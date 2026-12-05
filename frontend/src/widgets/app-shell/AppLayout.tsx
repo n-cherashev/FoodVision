@@ -8,11 +8,11 @@ import { Sidebar } from "@/widgets/app-shell/Sidebar";
 import { Topbar } from "@/widgets/app-shell/Topbar";
 import { Toast } from "@/widgets/app-shell/Toast";
 import { TableDrawer } from "@/widgets/drawers/TableDrawer";
-import { PersonDrawer } from "@/widgets/drawers/PersonDrawer";
 import { EventDrawer } from "@/widgets/drawers/EventDrawer";
 import { PeriodDialog } from "@/widgets/drawers/PeriodDialog";
 import { AssistantDrawer } from "@/widgets/drawers/AssistantDrawer";
 import { ZoneEditorDialog } from "@/features/zone-editor/ZoneEditorDialog";
+import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 
 export function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -22,22 +22,23 @@ export function AppLayout() {
     logout,
     modules,
     venues,
-    staff,
     rules,
     reviews,
     scenariosByVenue,
+    hourlyOccupancyByVenue,
+    summaryByVenue,
     videoTimes,
     setVideoTime,
     allTables,
     allEvents,
     saveReview,
     activeModal,
-    openEventModal,
     openPeriodModal,
     openAssistantModal,
     closeModal,
     toastMessage,
     showToast,
+    backendConnected,
     backendError,
     refreshPlatform,
   } = useAppData();
@@ -57,15 +58,22 @@ export function AppLayout() {
           .tables.find((t) => t.id === activeModal.tableId) ?? null
       : null;
 
-  const activePerson =
-    activeModal?.type === "person"
-      ? staff.find((p) => p.id === activeModal.personId) ?? null
-      : null;
-
   const activeEvent =
     activeModal?.type === "event"
       ? allEvents.find((e) => e.id === activeModal.eventId) ?? null
       : null;
+
+  const todayDate = new Date();
+  const weekStartDate = new Date(todayDate);
+  weekStartDate.setDate(weekStartDate.getDate() - 6);
+  const defaultFrom = weekStartDate.toISOString().slice(0, 10);
+  const defaultTo = todayDate.toISOString().slice(0, 10);
+
+  const scopedHourly = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant);
+  const peakGuests =
+    restaurant === "all"
+      ? summaryByVenue.pat.peakGuests + summaryByVenue.pok.peakGuests
+      : summaryByVenue[restaurant].peakGuests;
 
   return (
     <>
@@ -75,6 +83,8 @@ export function AppLayout() {
         user={user}
         onLogout={logout}
         modules={modules}
+        venuesCount={venues.length}
+        backendConnected={backendConnected}
         newEventsCount={newEventsCount}
       />
 
@@ -110,20 +120,6 @@ export function AppLayout() {
         onClose={closeModal}
       />
 
-      <PersonDrawer
-        person={activePerson}
-        scenario={activePerson ? scenariosByVenue[activePerson.venue] : null}
-        currentTime={activePerson ? videoTimes[activePerson.venue] : 0}
-        rules={rules}
-        events={allEvents}
-        reviews={reviews}
-        onTimeChange={(sec) => {
-          if (activePerson) setVideoTime(activePerson.venue, sec);
-        }}
-        onSelectEvent={(ev) => openEventModal(ev.id)}
-        onClose={closeModal}
-      />
-
       <EventDrawer
         event={activeEvent}
         scenario={activeEvent ? scenariosByVenue[activeEvent.venue] : null}
@@ -141,8 +137,8 @@ export function AppLayout() {
       <PeriodDialog
         open={activeModal?.type === "period"}
         period={period}
-        from={params.get("from") ?? "2026-11-28"}
-        to={params.get("to") ?? "2026-12-04"}
+        from={params.get("from") ?? defaultFrom}
+        to={params.get("to") ?? defaultTo}
         onApplyPreset={(preset) =>
           go(page, { period: preset, from: null, to: null }, true)
         }
@@ -156,9 +152,10 @@ export function AppLayout() {
       <AssistantDrawer
         open={activeModal?.type === "assistant"}
         scope={restaurant}
-        period={period}
         periodLabel={periodLabel}
         tables={allTables}
+        hourlyOccupancy={scopedHourly}
+        peakGuests={peakGuests}
         rules={rules}
         onNavigate={(targetPage, patch) => go(targetPage, patch, false)}
         onClose={closeModal}

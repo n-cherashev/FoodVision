@@ -1,31 +1,42 @@
+import type { HourlyOccupancyPoint } from "@/shared/api/contracts";
+
 interface HourlyChartProps {
-  values: number[];
+  points: HourlyOccupancyPoint[];
   forecast?: boolean;
 }
 
-export function HourlyChart({ values, forecast = false }: HourlyChartProps) {
+const DEFAULT_HOURS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
+
+export function HourlyChart({ points, forecast = false }: HourlyChartProps) {
+  const series: HourlyOccupancyPoint[] =
+    points.length > 0
+      ? points
+      : DEFAULT_HOURS.map((hour) => ({
+          hour,
+          label: `${hour}:00`,
+          avgGuests: 0,
+          maxGuests: 0,
+          occupancyPct: 0,
+          samplesCount: 0,
+          hasData: false,
+        }));
+
   const width = 560;
   const height = 200;
-  const pad = 30;
-  const maxVal = Math.max(20, Math.ceil(Math.max(...values) / 20) * 20);
-  const step = (width - 2 * pad) / Math.max(1, values.length - 1);
+  const pad = 34;
+  const values = series.map((p) => p.maxGuests);
+  const rawMax = Math.max(0, ...values);
+  const maxVal = Math.max(4, Math.ceil(rawMax / 4) * 4);
+  const step = (width - 2 * pad) / Math.max(1, series.length - 1);
 
-  const coords = values.map((v, i) => ({
+  const coords = series.map((p, i) => ({
     x: pad + i * step,
-    y: height - 30 - (v / maxVal) * (height - 55),
-    value: v,
-    hour: 10 + i,
+    y: height - 30 - (p.maxGuests / maxVal) * (height - 55),
+    point: p,
   }));
 
   const pointsStr = coords.map((c) => `${c.x},${c.y}`).join(" ");
-  const observedStr = coords
-    .slice(0, 6)
-    .map((c) => `${c.x},${c.y}`)
-    .join(" ");
-  const projectedStr = coords
-    .slice(5)
-    .map((c) => `${c.x},${c.y}`)
-    .join(" ");
+  const hasAnyData = series.some((p) => p.hasData);
 
   return (
     <svg
@@ -38,46 +49,47 @@ export function HourlyChart({ values, forecast = false }: HourlyChartProps) {
         const y = height - 30 - k * (height - 55);
         return (
           <g key={k}>
-            <line className="grid" x1={30} x2={540} y1={y} y2={y} />
+            <line className="grid" x1={pad} x2={width - pad + 10} y1={y} y2={y} />
             <text x={4} y={y + 4}>
               {Math.round(maxVal * k)}
             </text>
           </g>
         );
       })}
-      <polygon points={`30,170 ${pointsStr} 530,170`} fill="#ffd33d" opacity="0.16" />
-      {forecast ? (
-        <polyline
-          points={pointsStr}
-          fill="none"
-          stroke="#d3aa18"
-          strokeWidth="2.5"
-          strokeDasharray="6 5"
-        />
-      ) : (
+      {hasAnyData ? (
         <>
-          <polyline points={observedStr} fill="none" stroke="#d3aa18" strokeWidth="2.5" />
+          <polygon
+            points={`${pad},170 ${pointsStr} ${coords[coords.length - 1]?.x ?? pad},170`}
+            fill="#ffd33d"
+            opacity="0.16"
+          />
           <polyline
-            points={projectedStr}
+            points={pointsStr}
             fill="none"
             stroke="#d3aa18"
             strokeWidth="2.5"
-            strokeDasharray="6 5"
+            strokeDasharray={forecast ? "6 5" : undefined}
           />
         </>
-      )}
+      ) : null}
       {coords.map((c, i) => (
-        <g key={c.hour}>
-          {i % 2 === 0 ? (
+        <g key={c.point.hour}>
+          {i % 2 === 0 || i === coords.length - 1 ? (
             <text x={c.x} y={193} textAnchor="middle">
-              {c.hour}:00
+              {c.point.hour}:00
             </text>
           ) : null}
-          <circle cx={c.x} cy={c.y} r="3" fill="#d3aa18">
-            <title>
-              {c.hour}:00 · {c.value} гостей
-            </title>
-          </circle>
+          {c.point.hasData ? (
+            <circle cx={c.x} cy={c.y} r="3.5" fill="#d3aa18">
+              <title>
+                {c.point.label} · макс. {c.point.maxGuests} (ср. {c.point.avgGuests}) гостей
+              </title>
+            </circle>
+          ) : (
+            <circle cx={c.x} cy={c.y} r="2" fill="#cbd5e1">
+              <title>{c.point.label} · нет наблюдений</title>
+            </circle>
+          )}
         </g>
       ))}
     </svg>

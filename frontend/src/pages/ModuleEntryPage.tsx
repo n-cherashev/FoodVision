@@ -6,13 +6,11 @@ import { CameraChooserPage } from "@/pages/CameraChooserPage";
 import { TablesPage } from "@/pages/TablesPage";
 import { ServicePage } from "@/pages/ServicePage";
 import { OccupancyPage } from "@/pages/OccupancyPage";
-import { StaffPage } from "@/pages/StaffPage";
 
 const MODULE_COMPONENTS: Record<ModuleId, ComponentType> = {
   tables: TablesPage,
   service: ServicePage,
   occupancy: OccupancyPage,
-  staff: StaffPage,
 };
 
 export function ModuleEntryPage({ moduleId }: { moduleId: ModuleId }) {

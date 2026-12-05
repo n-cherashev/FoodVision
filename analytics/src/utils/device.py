@@ -1,6 +1,7 @@
 """Runtime device resolution for CPU and GPU execution."""
 
 import logging
+import os
 
 logger = logging.getLogger(__name__)
 
@@ -31,9 +32,11 @@ def resolve_half(device: str, requested_half: bool | None = None) -> bool:
 
 
 def configure_torch_threads(num_threads: int) -> None:
-    """Limit PyTorch intra-op CPU threads when running multiple concurrent streams."""
+    """Limit PyTorch and OpenMP CPU threads to avoid thread oversubscription."""
     if num_threads <= 0:
         return
+    os.environ.setdefault("OMP_NUM_THREADS", str(num_threads))
+    os.environ.setdefault("MKL_NUM_THREADS", str(num_threads))
     try:
         import torch
 

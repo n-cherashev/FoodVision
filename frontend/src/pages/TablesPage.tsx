@@ -2,7 +2,7 @@ import { Link } from "react-router-dom";
 import type { PhysicalTableState, VenueId } from "@/shared/api/contracts";
 import { filterOperationalEvents } from "@/entities/event/model";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
-import { formatVideoSeconds } from "@/shared/lib/format";
+import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { FilterBar } from "@/shared/ui/FilterBar";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
@@ -21,11 +21,12 @@ export function TablesPage() {
     modules,
     cameras,
     scenariosByVenue,
+    hourlyOccupancyByVenue,
+    summaryByVenue,
     videoTimes,
     setVideoTime,
     rules,
     reviews,
-    staff,
     allEvents,
     openTableModal,
     openEventModal,
@@ -36,6 +37,7 @@ export function TablesPage() {
   const scenario = scenariosByVenue[venueId];
   const currentTime = videoTimes[venueId];
   const evaluation = scenario.evaluateAt(currentTime, rules);
+  const summary = summaryByVenue[venueId];
   const tables = evaluation.tables;
 
   const statusFilter = (params.get("status") ?? "") as PhysicalTableState | "";
@@ -61,7 +63,7 @@ export function TablesPage() {
       dataDate,
       cameraId: activeCamera?.id ?? "hall-01",
       tables,
-      staff,
+      hourlyOccupancy: hourlyOccupancyByVenue[venueId] ?? [],
       events: allEvents,
       reviews,
       rules,
@@ -140,9 +142,13 @@ export function TablesPage() {
           },
           {
             label: "Среднее время уборки",
-            value: `${String(evaluation.avgCleaningMinutes).replace(".", ",")} мин`,
+            value: formatDurationRu(summary.avgCleaningSeconds),
             sub: `Норматив — ${rules.clean} минут`,
-            tone: evaluation.avgCleaningMinutes > rules.clean ? "warn" : "good",
+            tone:
+              summary.avgCleaningSeconds !== null &&
+              summary.avgCleaningSeconds > rules.clean * 60
+                ? "warn"
+                : "good",
           },
         ]}
       />
@@ -186,8 +192,7 @@ export function TablesPage() {
 
         <Panel
           title="Показатели наблюдения"
-          subtitle="Живые данные CV-пайплайна на выбранной секунде"
-          note="Распределение и привязка официантов к столам будут добавлены на следующем этапе."
+          subtitle="Живые данные CV-пайплайна"
         >
           <div className="table-wrap">
             <table className="data-table compact-table">

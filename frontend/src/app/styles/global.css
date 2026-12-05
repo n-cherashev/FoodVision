@@ -522,7 +522,7 @@ small,.small {
 }
 .module-grid {
   display:grid;
-  grid-template-columns:repeat(4,minmax(0,1fr));
+  grid-template-columns:repeat(3,minmax(0,1fr));
   gap:16px;
   margin-bottom:25px;
 }
@@ -1402,6 +1402,10 @@ small,.small {
 }
 .heatmap .heat-4 {
   background:#d5a931;
+}
+.heatmap button.empty {
+  background:#f4f6f9;
+  color:#9aa3af;
 }
 .forecast-form {
   display:flex;
@@ -2431,7 +2435,7 @@ small,.small {
     break-inside:avoid;
   }
   .module-grid {
-    grid-template-columns:repeat(4,1fr);
+    grid-template-columns:repeat(3,1fr);
   }
   body {
     background:white;

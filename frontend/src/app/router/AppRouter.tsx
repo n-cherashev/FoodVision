@@ -17,7 +17,7 @@ export function AppRouter() {
         <Route path="/tables" element={<ModuleEntryPage moduleId="tables" />} />
         <Route path="/service" element={<ModuleEntryPage moduleId="service" />} />
         <Route path="/occupancy" element={<ModuleEntryPage moduleId="occupancy" />} />
-        <Route path="/staff" element={<ModuleEntryPage moduleId="staff" />} />
+        <Route path="/staff" element={<Navigate to="/home" replace />} />
         <Route path="/events" element={<EventsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/forecast" element={<ForecastPage />} />

@@ -5,6 +5,7 @@ import {
   getEventReviewStatus,
 } from "@/entities/event/model";
 import { EventStatusBadge } from "@/entities/event/ui/EventStatusBadge";
+import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { getVenueName, MODULES } from "@/shared/mocks/directory";
 import { FilterBar } from "@/shared/ui/FilterBar";
@@ -19,7 +20,7 @@ export function EventsPage() {
   const {
     cameras,
     allTables,
-    staff,
+    hourlyOccupancyByVenue,
     allEvents,
     reviews,
     rules,
@@ -50,7 +51,7 @@ export function EventsPage() {
       dataDate,
       cameraId: cameraFilter || null,
       tables: allTables,
-      staff,
+      hourlyOccupancy: aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant),
       events: filtered,
       reviews,
       rules,

@@ -14,7 +14,6 @@ export const ROUTE_PATHS: Record<AppRoutePage, string> = {
   tables: "/tables",
   service: "/service",
   occupancy: "/occupancy",
-  staff: "/staff",
   events: "/events",
   reports: "/reports",
   forecast: "/forecast",
@@ -26,7 +25,6 @@ export const PAGE_TITLES: Record<AppRoutePage, string> = {
   tables: "Статус столов",
   service: "Обслуживание гостей",
   occupancy: "Загрузка зала",
-  staff: "Работа персонала",
   events: "События",
   reports: "Отчёты",
   forecast: "Планирование смен",
@@ -77,19 +75,48 @@ export function resolvePeriod(params: URLSearchParams): PeriodPreset {
   return "today";
 }
 
+function toIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatLongRuDate(d: Date): string {
+  return d.toLocaleDateString("ru-RU", {
+    day: "numeric",
+    month: "long",
+    year: "numeric",
+  });
+}
+
 export function getPeriodLabel(params: URLSearchParams): string {
   const period = resolvePeriod(params);
-  if (period === "yesterday") return "3 декабря 2026";
-  if (period === "week") return "28 нояб. — 4 дек. 2026";
+  const now = new Date();
+  if (period === "yesterday") {
+    const d = new Date(now);
+    d.setDate(d.getDate() - 1);
+    return formatLongRuDate(d);
+  }
+  if (period === "week") {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 6);
+    return `${formatShortDate(toIsoDate(start))} — ${formatShortDate(toIsoDate(now))}`;
+  }
   if (period === "custom") {
     return `${formatShortDate(params.get("from"))} — ${formatShortDate(params.get("to"))}`;
   }
-  return "4 декабря 2026";
+  return formatLongRuDate(now);
 }
 
 export function getDataDate(params: URLSearchParams): string {
   const period = resolvePeriod(params);
-  if (period === "yesterday") return "2026-12-03";
-  if (period === "custom") return params.get("to") || "2026-12-04";
-  return "2026-12-04";
+  const now = new Date();
+  if (period === "yesterday") {
+    const d = new Date(now);
+    d.setDate(d.getDate() - 1);
+    return toIsoDate(d);
+  }
+  if (period === "custom") return params.get("to") || toIsoDate(now);
+  return toIsoDate(now);
 }

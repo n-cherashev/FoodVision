@@ -136,6 +136,19 @@ def init_database() -> None:
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             """)
+            db.execute("""
+            CREATE TABLE IF NOT EXISTS occupancy_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                restaurant_id TEXT NOT NULL DEFAULT 'default',
+                session_id TEXT NOT NULL DEFAULT 'live-stream',
+                recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                video_position_seconds REAL NOT NULL DEFAULT 0,
+                seated_guests INTEGER NOT NULL DEFAULT 0,
+                occupied_tables INTEGER NOT NULL DEFAULT 0,
+                total_tables INTEGER NOT NULL DEFAULT 0,
+                total_capacity INTEGER NOT NULL DEFAULT 0
+            );
+            """)
         else:
             db.execute("""
             CREATE SCHEMA IF NOT EXISTS tables;
@@ -162,3 +175,20 @@ def init_database() -> None:
                 "session_id VARCHAR(100) NOT NULL DEFAULT 'live-stream'",
             ):
                 db.execute(f"ALTER TABLE tables.occupancy_sessions ADD COLUMN IF NOT EXISTS {col_def}")
+            db.execute("""
+            CREATE TABLE IF NOT EXISTS tables.occupancy_snapshots (
+                id BIGSERIAL PRIMARY KEY,
+                restaurant_id VARCHAR(100) NOT NULL DEFAULT 'default',
+                session_id VARCHAR(100) NOT NULL DEFAULT 'live-stream',
+                recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                video_position_seconds REAL NOT NULL DEFAULT 0,
+                seated_guests INT NOT NULL DEFAULT 0,
+                occupied_tables INT NOT NULL DEFAULT 0,
+                total_tables INT NOT NULL DEFAULT 0,
+                total_capacity INT NOT NULL DEFAULT 0
+            );
+            """)
+            db.execute("""
+            CREATE INDEX IF NOT EXISTS ix_occupancy_snapshots_rest_time
+            ON tables.occupancy_snapshots (restaurant_id, recorded_at DESC);
+            """)

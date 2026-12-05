@@ -1,8 +1,7 @@
 import { Link } from "react-router-dom";
 import type { VenueId } from "@/shared/api/contracts";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
-import { formatDecimalRu, formatVideoSeconds } from "@/shared/lib/format";
-import { getHourlyOccupancy } from "@/shared/mocks/baselineData";
+import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { FilterBar } from "@/shared/ui/FilterBar";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
@@ -21,11 +20,13 @@ export function OccupancyPage() {
     modules,
     cameras,
     scenariosByVenue,
+    hourlyOccupancyByVenue,
+    heatmapByVenue,
+    summaryByVenue,
     videoTimes,
     setVideoTime,
     rules,
     reviews,
-    staff,
     allEvents,
     saveReport,
   } = useAppData();
@@ -34,13 +35,28 @@ export function OccupancyPage() {
   const scenario = scenariosByVenue[venueId];
   const currentTime = videoTimes[venueId];
   const evaluation = scenario.evaluateAt(currentTime, rules);
+  const hourlyPoints = hourlyOccupancyByVenue[venueId] ?? [];
+  const heatmapRows = heatmapByVenue[venueId] ?? [];
+  const summary = summaryByVenue[venueId];
 
   const hourFilter = params.get("hour") ?? "";
   const activeCamera = cameras.find((c) => c.id === params.get("camera")) ?? cameras[0];
   const totalCap = Math.max(1, evaluation.tables.reduce((s, t) => s + t.capacity, 0));
-  const occPct = Math.round((evaluation.seatedGuests / totalCap) * 100);
-  const hourlyValues = getHourlyOccupancy(venueId, period, hourFilter ? Number(hourFilter) % 5 : 0);
-  const peak = Math.max(...hourlyValues);
+  const occPct = evaluation.tables.length > 0 ? Math.round((evaluation.seatedGuests / totalCap) * 100) : 0;
+
+  const selectedHourPoint = hourFilter
+    ? hourlyPoints.find((p) => String(p.hour) === hourFilter) ?? null
+    : null;
+  const visibleHourlyPoints = hourFilter
+    ? hourlyPoints.filter((p) => {
+        const h = Number(hourFilter);
+        return p.hour >= h && p.hour <= h + 1;
+      })
+    : hourlyPoints;
+  const peak =
+    summary.peakGuests > 0
+      ? summary.peakGuests
+      : Math.max(0, ...hourlyPoints.map((p) => p.maxGuests));
 
   function handleExport() {
     const report = createAndDownloadReport({
@@ -53,7 +69,7 @@ export function OccupancyPage() {
       dataDate,
       cameraId: activeCamera?.id ?? "hall-01",
       tables: evaluation.tables,
-      staff,
+      hourlyOccupancy: hourlyPoints,
       events: allEvents,
       reviews,
       rules,
@@ -103,19 +119,18 @@ export function OccupancyPage() {
         </label>
 
         <label className="field">
-          Интервал
+          Час
           <select
             className="control"
             value={hourFilter}
             onChange={(e) => setFilter("hour", e.target.value)}
           >
             <option value="">Весь день</option>
-            <option value="10">10:00–12:00</option>
-            <option value="12">12:00–14:00</option>
-            <option value="14">14:00–16:00</option>
-            <option value="16">16:00–18:00</option>
-            <option value="18">18:00–20:00</option>
-            <option value="20">20:00–22:00</option>
+            {hourlyPoints.map((pt) => (
+              <option key={pt.hour} value={String(pt.hour)}>
+                {pt.label}
+              </option>
+            ))}
           </select>
         </label>
       </FilterBar>
@@ -135,12 +150,15 @@ export function OccupancyPage() {
           {
             label: "Пиковая загрузка",
             value: `${peak} гостей`,
-            sub: "По профилю выбранного дня",
+            sub: "Максимум за выбранный период",
           },
           {
-            label: "Гостей на официанта",
-            value: formatDecimalRu(evaluation.seatedGuests / 3),
-            sub: "По 3 официантам на смене",
+            label: "Посадок за период",
+            value: summary.totalVisits,
+            sub:
+              summary.avgVisitSeconds !== null
+                ? `Средний визит: ${formatDurationRu(summary.avgVisitSeconds)}`
+                : "По зафиксированным сессиям",
           },
         ]}
       />
@@ -148,23 +166,28 @@ export function OccupancyPage() {
       <div className="module-workspace">
         <Panel
           title="Гости в течение дня"
-          subtitle="Наведите на точки графика, чтобы увидеть значение"
-          note="Данные после среза 15:20 — средние значения сопоставимых дней, используемые для планирования."
+          subtitle="Фактические наблюдения из PostgreSQL по часам"
+          note={
+            hourlyPoints.some((p) => p.hasData)
+              ? "Отображаются зафиксированные видеоаналитикой значения за выбранный период."
+              : "Данных за выбранный период пока нет — запустите наблюдение камеры."
+          }
         >
           <div className="panel-body">
-            <HourlyChart values={hourlyValues} />
+            <HourlyChart points={visibleHourlyPoints.length ? visibleHourlyPoints : hourlyPoints} />
             <div className="legend">
               <span>
                 <i className="current" />
-                Гости в зале
+                Макс. гостей в час
               </span>
             </div>
             {hourFilter ? (
               <p className="insight-line">
                 <Icon name="filter" />
                 <span>
-                  Выбран интервал {hourFilter}:00–{Number(hourFilter) + 2}:00. Подробности:{" "}
-                  {Number(hourFilter) < 16 ? "текущий день" : "сопоставимые дни"}.
+                  {selectedHourPoint && selectedHourPoint.hasData
+                    ? `Час ${selectedHourPoint.label}: макс. ${selectedHourPoint.maxGuests}, ср. ${selectedHourPoint.avgGuests} гостей (${selectedHourPoint.samplesCount} замеров).`
+                    : `Час ${hourFilter}:00: наблюдений не зафиксировано.`}
                 </span>
               </p>
             ) : null}
@@ -186,58 +209,16 @@ export function OccupancyPage() {
         </Panel>
       </div>
 
-      <div className="two-col" style={{ marginTop: 22 }}>
+      <div style={{ marginTop: 22 }}>
         <Panel
           title="Загрузка по дням и часам"
-          subtitle="Средняя занятость мест за 4 сопоставимые недели"
+          subtitle={
+            heatmapRows.length > 0
+              ? `Фактическая занятость мест (${heatmapRows.length === 1 ? "за 1 день наблюдений" : `за ${heatmapRows.length} дн.`})`
+              : "Фактическая занятость мест по данным API"
+          }
         >
-          <WeeklyHeatmap onSelectHour={(h) => setFilter("hour", h)} />
-        </Panel>
-
-        <Panel
-          title="Команда и нагрузка"
-          subtitle="Число сотрудников учитывается по должностям"
-          note="Нагрузка кухни и бара рассчитывается по заказам при подключении POS. По камерам доступно присутствие на постах."
-        >
-          <div className="table-wrap">
-            <table className="data-table compact-table">
-              <thead>
-                <tr>
-                  <th>Должность</th>
-                  <th>На постах</th>
-                  <th>Нагрузка</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>Официанты</td>
-                  <td>3</td>
-                  <td>{formatDecimalRu(evaluation.seatedGuests / 3)} гостя / сотрудника</td>
-                </tr>
-                <tr>
-                  <td>Хостес</td>
-                  <td>1</td>
-                  <td>Входящий поток</td>
-                </tr>
-                <tr>
-                  <td>Бармен</td>
-                  <td>1</td>
-                  <td>По заказам бара</td>
-                </tr>
-                <tr>
-                  <td>Кухня</td>
-                  <td>3</td>
-                  <td>По производственным постам</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <div className="panel-body" style={{ paddingTop: 18 }}>
-            <Link className="btn primary" to={url("forecast")}>
-              <Icon name="calendar" />
-              Рассчитать состав смены
-            </Link>
-          </div>
+          <WeeklyHeatmap rows={heatmapRows} onSelectHour={(h) => setFilter("hour", h)} />
         </Panel>
       </div>
     </>

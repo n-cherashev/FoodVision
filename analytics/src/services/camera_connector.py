@@ -16,7 +16,7 @@ from ultralytics import YOLO
 
 from config import get_demo_videos_dir, settings
 from dashboard import RestaurantDashboard, _format_duration
-from database.repository import load_active_zones, sync_tables
+from database.repository import load_active_zones, load_platform_rules, sync_tables
 from services.dish_detector import DishDetector
 from services.table_detector import TableDetector
 from services.video_processor import VideoProcessor
@@ -51,7 +51,7 @@ DEFAULT_MOCK_CAMERAS: tuple[MockCameraSpec, ...] = (
         code="CAM 01",
         name="Основной зал",
         venue_name="На Патриарших",
-        video_filename="cctv_restaurant_demo.mp4",
+        video_filename="waiter_table_lifecycle_1080p.mp4",
     ),
     MockCameraSpec(
         venue_id="pok",
@@ -59,7 +59,7 @@ DEFAULT_MOCK_CAMERAS: tuple[MockCameraSpec, ...] = (
         code="CAM 01",
         name="Основной зал",
         venue_name="На Покровке",
-        video_filename="waiter_table_lifecycle_1080p.mp4",
+        video_filename="cctv_restaurant_demo.mp4",
     ),
 )
 
@@ -275,6 +275,13 @@ class AsyncMockCameraConnectorManager:
         def _init_processor() -> VideoProcessor:
             pose_model, dish_detector = self._get_shared_models()
             sync_tables([(z["name"], z["max"]) for z in zones])
+            rules = load_platform_rules()
+            approach_min = rules.get("approach")
+            sla_wait = (
+                float(approach_min) * 60.0
+                if isinstance(approach_min, (int, float)) and approach_min > 0
+                else float(settings.SLA_WAIT_SECONDS)
+            )
             proc = VideoProcessor(
                 dish_detector=dish_detector,
                 restaurant_id=venue_id,
@@ -282,6 +289,7 @@ class AsyncMockCameraConnectorManager:
                 zones_config=zones,
                 pose_model=pose_model,
                 predict_lock=self._predict_lock,
+                sla_wait_seconds=sla_wait,
             )
             proc.begin_run()
             frame0, _ = self.get_frame_at_sync(venue_id, camera_id, 0.0)
@@ -410,7 +418,7 @@ class AsyncMockCameraConnectorManager:
             c: cv2.VideoCapture,
             timeline_fps: float,
             frame_index: int,
-            loop_offset_time: float,
+            last_clip_time: float,
             use_pts: bool,
             last_pts_ms: float | None,
             frames_to_advance: int,
@@ -423,6 +431,7 @@ class AsyncMockCameraConnectorManager:
                         frame_index = 0
                         last_pts_ms = None
                         restarted = True
+                        processor.end_run(last_clip_time)
                         processor.begin_run()
                         break
                     frame_index += 1
@@ -433,6 +442,7 @@ class AsyncMockCameraConnectorManager:
                 frame_index = 0
                 last_pts_ms = None
                 restarted = True
+                processor.end_run(last_clip_time)
                 processor.begin_run()
                 ret, frame = c.read()
                 if not ret:
@@ -446,7 +456,7 @@ class AsyncMockCameraConnectorManager:
                     clip_time = pts_ms / 1000.0
                 else:
                     use_pts = False
-            current_time = loop_offset_time + clip_time
+            current_time = clip_time
 
             raw_copy = frame.copy()
             annotated, stats = processor.process_frame(frame, current_time)
@@ -511,7 +521,7 @@ class AsyncMockCameraConnectorManager:
             )
             frame_interval = 1.0 / stream_fps
             frame_index = 0
-            loop_offset_time = 0.0
+            last_clip_time = 0.0
             use_pts = True
             last_pts_ms: float | None = None
             loop_wall_start: float | None = None
@@ -540,7 +550,7 @@ class AsyncMockCameraConnectorManager:
                     cap,
                     timeline_fps,
                     frame_index,
-                    loop_offset_time,
+                    last_clip_time,
                     use_pts,
                     last_pts_ms,
                     frames_to_advance,
@@ -563,10 +573,9 @@ class AsyncMockCameraConnectorManager:
                 ) = step_result
 
                 if restarted:
-                    loop_offset_time = video_time
                     loop_wall_start = time.monotonic()
-                    current_time = loop_offset_time + clip_time
-                video_time = current_time
+                last_clip_time = clip_time
+                video_time = clip_time
                 state.video_time = clip_time
                 state.latest_raw_frame = raw_copy
                 state.latest_status = self._build_status_payload(processor, stats, clip_time)

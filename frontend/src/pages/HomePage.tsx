@@ -3,8 +3,8 @@ import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 import { getEventReviewStatus } from "@/entities/event/model";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
-import { getHourlyOccupancy } from "@/shared/mocks/baselineData";
-import { getScopeVenueIds } from "@/shared/mocks/directory";
+import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
+import { formatDurationRu } from "@/shared/lib/format";
 import { Badge } from "@/shared/ui/Badge";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
@@ -18,10 +18,11 @@ export function HomePage() {
     allTables,
     allEvents,
     reviews,
-    staff,
     rules,
     backendConnected,
     cameras,
+    hourlyOccupancyByVenue,
+    summaryByVenue,
     openEventModal,
     saveReport,
   } = useAppData();
@@ -32,29 +33,23 @@ export function HomePage() {
   const guests = allTables.reduce((s, t) => s + t.guests, 0);
   const totalCap = Math.max(1, allTables.reduce((s, t) => s + t.capacity, 0));
   const occPct = allTables.length > 0 ? Math.round((guests / totalCap) * 100) : 0;
-  const scopeCount = getScopeVenueIds(restaurant).length;
-  const approachSamples = allTables
-    .map((t) => t.approachMinutes)
-    .filter((v): v is number => v !== null);
-  const avgApproachLabel =
-    approachSamples.length > 0
-      ? String(
-          Math.round(
-            (approachSamples.reduce((a, b) => a + b, 0) / approachSamples.length) * 10
-          ) / 10
-        ).replace(".", ",")
-      : "—";
+
+  const avgApproachSeconds =
+    restaurant === "all"
+      ? (() => {
+          const vals = [summaryByVenue.pat.avgFirstContactSeconds, summaryByVenue.pok.avgFirstContactSeconds].filter(
+            (v): v is number => v !== null
+          );
+          return vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
+        })()
+      : summaryByVenue[restaurant].avgFirstContactSeconds;
+
+  const avgApproachLabel = formatDurationRu(avgApproachSeconds);
   const runningCameras = cameras.filter((c) => c.status === "running").length;
 
   const attentionEvents = allEvents
     .filter((e) => !["closed", "false"].includes(getEventReviewStatus(e.id, reviews)))
     .slice(0, 4);
-
-  const staffIssuesCount = allEvents.filter(
-    (e) =>
-      e.module === "staff" &&
-      !["closed", "false"].includes(getEventReviewStatus(e.id, reviews))
-  ).length;
 
   const serviceIssuesCount = allEvents.filter(
     (e) =>
@@ -62,7 +57,24 @@ export function HomePage() {
       !["closed", "false"].includes(getEventReviewStatus(e.id, reviews))
   ).length;
 
-  const hourlyValues = getHourlyOccupancy(restaurant, period);
+  const hourlyPoints = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant);
+  const hasHourlyData = hourlyPoints.some((p) => p.hasData);
+  const peakPoint = hourlyPoints.reduce(
+    (best, cur) => (cur.maxGuests > best.maxGuests ? cur : best),
+    hourlyPoints[0] ?? { label: "—", maxGuests: 0, hasData: false }
+  );
+
+  const sparkMax = Math.max(1, ...hourlyPoints.map((p) => p.maxGuests));
+  const sparkPoints =
+    hourlyPoints.length > 1
+      ? hourlyPoints
+          .map((p, idx) => {
+            const x = Math.round((idx / (hourlyPoints.length - 1)) * 200);
+            const y = Math.round(32 - (p.maxGuests / sparkMax) * 28);
+            return `${x},${y}`;
+          })
+          .join(" ")
+      : "0,32 200,32";
 
   function handleExport() {
     const report = createAndDownloadReport({
@@ -75,7 +87,7 @@ export function HomePage() {
       dataDate,
       cameraId: null,
       tables: allTables,
-      staff,
+      hourlyOccupancy: hourlyPoints,
       events: allEvents,
       reviews,
       rules,
@@ -134,12 +146,12 @@ export function HomePage() {
           </div>
           <div className="big-value">
             {avgApproachLabel}
-            <span>мин до официанта</span>
+            <span>до официанта</span>
           </div>
-          <p className="module-description">Среднее время первого подхода</p>
+          <p className="module-description">Среднее время первого подхода по CV</p>
           <div className="card-mini">
             <Badge color="amber">Событий: {serviceIssuesCount}</Badge>
-            <span className="muted">в текущей посадке</span>
+            <span className="muted">по видеоаналитике</span>
           </div>
           <div className="module-footer">
             Проверить обслуживание
@@ -161,7 +173,7 @@ export function HomePage() {
           <p className="module-description">{occPct}% посадочных мест занято</p>
           <svg className="mini-spark" viewBox="0 0 200 35" aria-hidden="true">
             <polyline
-              points="0,30 20,25 40,28 60,18 80,12 100,19 120,9 140,13 160,4 180,7 200,2"
+              points={sparkPoints}
               stroke="#d4af24"
               fill="none"
               strokeWidth="2"
@@ -170,28 +182,6 @@ export function HomePage() {
           <div className="module-footer">
             Изучить загрузку
             <Icon name="chart" />
-          </div>
-        </Link>
-
-        <Link className="module-card" to={url("staff")}>
-          <div className="module-top">
-            <span className="module-icon">
-              <Icon name="staff" />
-            </span>
-            <span className="module-name">Работа персонала</span>
-          </div>
-          <div className="big-value">
-            {staff.length - scopeCount}
-            <span>из {staff.length} на постах</span>
-          </div>
-          <p className="module-description">Присутствие и рабочие действия</p>
-          <div className="card-mini">
-            <Badge color="amber">Эпизодов: {staffIssuesCount}</Badge>
-            <span className="muted">нужна проверка</span>
-          </div>
-          <div className="module-footer">
-            Проверить смену
-            <Icon name="staff" />
           </div>
         </Link>
       </div>
@@ -215,13 +205,17 @@ export function HomePage() {
 
         <Panel
           title="Гости в течение дня"
-          subtitle="Количество одновременно присутствующих гостей"
+          subtitle="Пиковое количество гостей по часам из БД"
           right={
             <Link className="text-link" to={url("forecast")}>
               План смены
             </Link>
           }
-          note="Период после 15:20 показан по среднему профилю сопоставимых дней."
+          note={
+            hasHourlyData
+              ? "Показаны фактические наблюдения видеоаналитики за выбранный период."
+              : "Запустите наблюдение камеры, чтобы собрать почасовую статистику."
+          }
         >
           <div className="panel-body">
             <div className="spread">
@@ -233,12 +227,13 @@ export function HomePage() {
             <div className="progress">
               <span style={{ width: `${Math.min(100, occPct)}%` }} />
             </div>
-            <HourlyChart values={hourlyValues} />
+            <HourlyChart points={hourlyPoints} />
             <div className="insight-line">
               <Icon name="calendar" />
               <span>
-                Ожидаемый вечерний пик — 20:00. Проверьте состав смены до начала высокой
-                загрузки.
+                {hasHourlyData && peakPoint.maxGuests > 0
+                  ? `Зафиксированный пик за период — ${peakPoint.maxGuests} гостей в ${peakPoint.label}.`
+                  : "После запуска наблюдения здесь отобразится фактический пиковый час."}
               </span>
             </div>
           </div>

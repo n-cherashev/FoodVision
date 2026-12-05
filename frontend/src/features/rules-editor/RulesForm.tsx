@@ -5,11 +5,19 @@ import { Panel } from "@/shared/ui/Panel";
 
 interface RulesFormProps {
   rules: RulesConfig;
+  camerasCount: number;
+  tablesCount: number;
   onSave: (next: RulesConfig) => void;
   onRestore: () => void;
 }
 
-export function RulesForm({ rules, onSave, onRestore }: RulesFormProps) {
+export function RulesForm({
+  rules,
+  camerasCount,
+  tablesCount,
+  onSave,
+  onRestore,
+}: RulesFormProps) {
   const [draft, setDraft] = useState<RulesConfig>(rules);
 
   function updateField(key: keyof RulesConfig, rawValue: string) {
@@ -58,42 +66,6 @@ export function RulesForm({ rules, onSave, onRestore }: RulesFormProps) {
         </Panel>
 
         <Panel
-          title="Работа персонала"
-          subtitle="Управляющий проверяет контекст каждого эпизода"
-        >
-          <div className="settings-form">
-            {[
-              ["phone", "Телефон: длительность эпизода для проверки"],
-              ["break", "Разрешённый перерыв"],
-              ["off", "Отсутствие на закреплённом посту"],
-            ].map(([key, label]) => {
-              const fieldKey = key as keyof RulesConfig;
-              return (
-                <label className="field" key={key}>
-                  {label}
-                  <div className="row">
-                    <input
-                      className="control"
-                      type="number"
-                      min={1}
-                      max={120}
-                      required
-                      value={draft[fieldKey]}
-                      onChange={(e) => updateField(fieldKey, e.target.value)}
-                    />
-                    <span className="muted small">мин</span>
-                  </div>
-                </label>
-              );
-            })}
-            <p className="field-help">
-              Для демонстрации применяются общие правила. В рабочей системе нормативы задаются по
-              должностям и зонам.
-            </p>
-          </div>
-        </Panel>
-
-        <Panel
           title="Нагрузка и планирование"
           subtitle="Основа рекомендации по составу смены"
         >
@@ -131,8 +103,8 @@ export function RulesForm({ rules, onSave, onRestore }: RulesFormProps) {
 
         <Panel
           title="Источники данных"
-          subtitle="Конфигурация демонстрационной среды"
-          note="Видеопотоки обработаны моделью аналитики и синхронизированы с таймлайном. Учёт заказов требует интеграции с POS."
+          subtitle="Подключённые источники текущей среды"
+          note="Видеоаналитика и состояния столов поступают через Backend API и PostgreSQL."
         >
           <div className="table-wrap">
             <table className="data-table compact-table">
@@ -140,19 +112,23 @@ export function RulesForm({ rules, onSave, onRestore }: RulesFormProps) {
                 <tr>
                   <td>Камеры</td>
                   <td>
-                    <Badge color="green">2 видеосценария активны</Badge>
+                    <Badge color={camerasCount > 0 ? "green" : "amber"}>
+                      Подключено камер: {camerasCount}
+                    </Badge>
                   </td>
                 </tr>
                 <tr>
                   <td>План зала и зоны столов</td>
                   <td>
-                    <Badge color="green">Настроены</Badge>
+                    <Badge color={tablesCount > 0 ? "green" : "amber"}>
+                      {tablesCount > 0 ? `Размечено столов: ${tablesCount}` : "Зоны не заданы"}
+                    </Badge>
                   </td>
                 </tr>
                 <tr>
                   <td>POS: заказы и расчёты</td>
                   <td>
-                    <Badge>Демонстрационный источник</Badge>
+                    <Badge>API заказов готов</Badge>
                   </td>
                 </tr>
               </tbody>
@@ -174,7 +150,7 @@ export function RulesForm({ rules, onSave, onRestore }: RulesFormProps) {
         >
           Вернуть исходные значения
         </button>
-        <span className="small muted">Изменения сохраняются в этом браузере</span>
+        <span className="small muted">Нормативы сохраняются в PostgreSQL</span>
       </div>
     </form>
   );

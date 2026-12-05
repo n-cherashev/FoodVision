@@ -35,16 +35,19 @@ export function CameraVideoPanel({
     onTimeChange,
   });
 
-  useEffect(() => {
-    if (focusSeconds !== undefined) {
-      seekTo(focusSeconds, false);
-    }
-  }, [focusSeconds, seekTo]);
-
   const cameraStatus = scenario.cameraStatus ?? "idle";
   const zonesCount = scenario.zonesCount ?? 0;
   const isRunning = cameraStatus === "running";
   const showLiveStream = videoMode === "processed" && isRunning && Boolean(scenario.streamUrl);
+
+  useEffect(() => {
+    if (focusSeconds !== undefined) {
+      if (!isRunning && videoMode !== "source") {
+        switchMode("source");
+      }
+      seekTo(focusSeconds, false);
+    }
+  }, [focusSeconds, isRunning, seekTo, switchMode, videoMode]);
 
   return (
     <div className={`video-widget ${compact ? "is-compact" : ""}`}>
@@ -177,7 +180,7 @@ export function CameraVideoPanel({
           {getVenueName(scenario.venueId)} ·{" "}
           {isRunning
             ? "данные поступают с backend в реальном времени"
-            : "моковый коннектор камеры готов"}
+            : "камера готова к запуску"}
         </span>
       </div>
     </div>

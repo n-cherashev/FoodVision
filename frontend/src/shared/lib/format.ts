@@ -23,3 +23,12 @@ export function formatShortDate(isoDate: string | null | undefined): string {
 export function formatDecimalRu(value: number, digits = 1): string {
   return value.toFixed(digits).replace(".", ",");
 }
+
+export function formatDurationRu(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined || !Number.isFinite(seconds)) return "—";
+  const rounded = Math.max(0, Math.round(seconds));
+  if (rounded < 60) return `${rounded} сек`;
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return secs > 0 ? `${mins} мин ${secs} сек` : `${mins} мин`;
+}

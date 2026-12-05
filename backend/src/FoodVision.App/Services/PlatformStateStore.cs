@@ -43,6 +43,42 @@ public sealed record OccupancySessionDto(
     bool SlaViolated,
     double? CleaningDurationSeconds);
 
+public sealed record HourlyOccupancyPointDto(
+    int Hour,
+    string Label,
+    double AvgGuests,
+    int MaxGuests,
+    int OccupancyPct,
+    int SamplesCount,
+    bool HasData);
+
+public sealed record DailyHourlyRowDto(
+    string Date,
+    string DayLabel,
+    int TotalCapacity,
+    IReadOnlyList<HourlyOccupancyPointDto> Hours);
+
+public sealed record VenueMetricsSummaryDto(
+    int PeakGuests,
+    int TotalVisits,
+    int CompletedVisits,
+    double? AvgVisitSeconds,
+    double? AvgFirstContactSeconds,
+    double? AvgCleaningSeconds,
+    int TotalApproaches,
+    int SlaViolationsCount,
+    bool HasPosData,
+    double? AvgOrderToFoodSeconds,
+    double? AvgBillToCloseSeconds);
+
+public sealed record OccupancySnapshotRecord(
+    DateTimeOffset RecordedAt,
+    double VideoPositionSeconds,
+    int SeatedGuests,
+    int OccupiedTables,
+    int TotalTables,
+    int TotalCapacity);
+
 public sealed class PlatformStateStore(IServiceScopeFactory scopeFactory, ILogger<PlatformStateStore> logger)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
@@ -94,6 +130,21 @@ public sealed class PlatformStateStore(IServiceScopeFactory scopeFactory, ILogge
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     UNIQUE (plan_date, venue)
                 );
+
+                CREATE TABLE IF NOT EXISTS tables.occupancy_snapshots (
+                    id BIGSERIAL PRIMARY KEY,
+                    restaurant_id VARCHAR(100) NOT NULL DEFAULT 'default',
+                    session_id VARCHAR(100) NOT NULL DEFAULT 'live-stream',
+                    recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    video_position_seconds REAL NOT NULL DEFAULT 0,
+                    seated_guests INT NOT NULL DEFAULT 0,
+                    occupied_tables INT NOT NULL DEFAULT 0,
+                    total_tables INT NOT NULL DEFAULT 0,
+                    total_capacity INT NOT NULL DEFAULT 0
+                );
+
+                CREATE INDEX IF NOT EXISTS ix_occupancy_snapshots_rest_time
+                    ON tables.occupancy_snapshots (restaurant_id, recorded_at DESC);
                 """, ct);
         }
         catch (Exception ex)
@@ -273,6 +324,57 @@ public sealed class PlatformStateStore(IServiceScopeFactory scopeFactory, ILogge
         catch (Exception ex)
         {
             logger.LogDebug(ex, "occupancy_sessions query skipped (table may not be initialized yet)");
+        }
+
+        return list;
+    }
+
+    public async Task<List<OccupancySnapshotRecord>> GetOccupancySnapshotsAsync(
+        string restaurantId,
+        DateTimeOffset fromUtc,
+        DateTimeOffset toUtc,
+        CancellationToken ct = default)
+    {
+        var list = new List<OccupancySnapshotRecord>();
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetService<TablesDbContext>();
+        if (db is null) return list;
+
+        try
+        {
+            var conn = db.Database.GetDbConnection();
+            if (conn.State != ConnectionState.Open) await conn.OpenAsync(ct);
+
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                SELECT recorded_at, video_position_seconds, seated_guests, occupied_tables, total_tables, total_capacity
+                FROM tables.occupancy_snapshots
+                WHERE restaurant_id = @restaurantId
+                  AND recorded_at >= @fromUtc
+                  AND recorded_at <= @toUtc
+                ORDER BY recorded_at ASC
+                LIMIT 50000
+                """;
+            cmd.Parameters.Add(new NpgsqlParameter("restaurantId", restaurantId));
+            cmd.Parameters.Add(new NpgsqlParameter("fromUtc", fromUtc));
+            cmd.Parameters.Add(new NpgsqlParameter("toUtc", toUtc));
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var recordedAt = reader.GetFieldValue<DateTimeOffset>(0);
+                list.Add(new OccupancySnapshotRecord(
+                    recordedAt,
+                    reader.GetDouble(1),
+                    reader.GetInt32(2),
+                    reader.GetInt32(3),
+                    reader.GetInt32(4),
+                    reader.GetInt32(5)));
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "occupancy_snapshots query skipped");
         }
 
         return list;

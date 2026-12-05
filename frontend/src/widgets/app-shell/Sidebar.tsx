@@ -10,6 +10,8 @@ interface SidebarProps {
   user: AuthUser;
   onLogout: () => void;
   modules: Record<ModuleId, ModuleMeta>;
+  venuesCount: number;
+  backendConnected: boolean;
   newEventsCount: number;
 }
 
@@ -19,6 +21,8 @@ export function Sidebar({
   user,
   onLogout,
   modules,
+  venuesCount,
+  backendConnected,
   newEventsCount,
 }: SidebarProps) {
   const { page, url } = useRouter();
@@ -44,7 +48,7 @@ export function Sidebar({
           <span className="workspace-icon">Л</span>
           <div>
             <strong>Листва</strong>
-            <small>Сеть ресторанов · 2 точки</small>
+            <small>Сеть ресторанов · {venuesCount} точки</small>
           </div>
         </div>
 
@@ -89,7 +93,7 @@ export function Sidebar({
 
           <div className="system-health">
             <Icon name="shield" />
-            Демонстрационная среда
+            {backendConnected ? "API и CV · подключено" : "Подключение к API…"}
           </div>
 
           <div className="profile">

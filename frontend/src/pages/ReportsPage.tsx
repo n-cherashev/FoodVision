@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
 import type { ModuleId } from "@/shared/api/contracts";
+import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { triggerWorkbookDownload } from "@/shared/lib/xlsx";
 import { getVenueName, MODULES } from "@/shared/mocks/directory";
@@ -14,7 +15,7 @@ export function ReportsPage() {
   const { restaurant, period, periodLabel, dataDate } = useRouter();
   const {
     allTables,
-    staff,
+    hourlyOccupancyByVenue,
     allEvents,
     reviews,
     rules,
@@ -42,7 +43,7 @@ export function ReportsPage() {
       dataDate,
       cameraId: null,
       tables: allTables,
-      staff,
+      hourlyOccupancy: aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant),
       events: allEvents,
       reviews,
       rules,
@@ -134,7 +135,7 @@ export function ReportsPage() {
             <div>
               <h3>Показатели</h3>
               <p className="small muted" style={{ marginTop: 8, lineHeight: 1.7 }}>
-                Состояния столов, время обслуживания, загрузка и наблюдения за персоналом.
+                Состояния столов, время обслуживания и загрузка зала.
               </p>
             </div>
             <div>

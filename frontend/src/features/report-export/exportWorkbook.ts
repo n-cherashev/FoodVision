@@ -1,17 +1,16 @@
 import type {
   EventReview,
+  HourlyOccupancyPoint,
   ModuleId,
   OperationalEvent,
   PeriodPreset,
   RulesConfig,
   SavedReport,
-  StaffMember,
   TableEntity,
   VenueScope,
 } from "@/shared/api/contracts";
 import { triggerWorkbookDownload, type XlsxSheet } from "@/shared/lib/xlsx";
 import { getVenueName, MODULES } from "@/shared/mocks/directory";
-import { getHourlyOccupancy } from "@/shared/mocks/baselineData";
 import { EVENT_STATUS_META, getEventReviewStatus } from "@/entities/event/model";
 import { getTableStateLabel } from "@/entities/table/model";
 
@@ -25,7 +24,7 @@ export interface BuildReportInput {
   dataDate: string;
   cameraId: string | null;
   tables: TableEntity[];
-  staff: StaffMember[];
+  hourlyOccupancy?: HourlyOccupancyPoint[];
   events: OperationalEvent[];
   reviews: Record<string, EventReview>;
   rules: RulesConfig;
@@ -43,11 +42,10 @@ export function buildReportSheets(input: BuildReportInput): XlsxSheet[] {
     withMetrics,
     withEvents,
     scope,
-    period,
     periodLabel,
     cameraId,
     tables,
-    staff,
+    hourlyOccupancy = [],
     events,
     reviews,
     forecastContext,
@@ -63,7 +61,7 @@ export function buildReportSheets(input: BuildReportInput): XlsxSheet[] {
         ["Период", periodLabel],
         ["Направление", module === "all" ? "Все направления" : MODULES[module].name],
         ["Камера", cameraId ?? "Все камеры"],
-        ["Данные", "Демонстрационные; реальные видеосценарии + моковый бэкенд"],
+        ["Источник данных", "Backend API · PostgreSQL + CV-аналитика"],
       ],
     ],
   ];
@@ -103,28 +101,13 @@ export function buildReportSheets(input: BuildReportInput): XlsxSheet[] {
       sheets.push([
         "Загрузка",
         [
-          ["Час", "Гостей", "Тип данных"],
-          ...getHourlyOccupancy(scope, period).map((val, idx) => [
-            10 + idx,
-            val,
-            idx < 6 ? "Наблюдение" : "Средний профиль сопоставимых дней",
-          ]),
-        ],
-      ]);
-    }
-
-    if (module === "all" || module === "staff") {
-      sheets.push([
-        "Персонал",
-        [
-          ["Сотрудник", "Должность", "Пост", "В рабочих зонах, %", "Перерыв, мин", "Телефон, мин"],
-          ...staff.map((p) => [
-            p.name,
-            p.role,
-            p.post,
-            p.presencePercent,
-            p.breakMinutes,
-            p.phoneMinutes,
+          ["Час", "Макс. гостей", "Ср. гостей", "Загрузка, %", "Наблюдений"],
+          ...hourlyOccupancy.map((pt) => [
+            pt.label,
+            pt.maxGuests,
+            pt.avgGuests,
+            pt.occupancyPct,
+            pt.samplesCount,
           ]),
         ],
       ]);

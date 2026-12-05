@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type {
-  PeriodPreset,
+  HourlyOccupancyPoint,
   RulesConfig,
   TableEntity,
   VenueScope,
 } from "@/shared/api/contracts";
-import { getHourlyOccupancy } from "@/shared/mocks/baselineData";
 import { getVenueName } from "@/shared/mocks/directory";
 import { ModalDialog } from "@/shared/ui/Dialog";
 import { Icon } from "@/shared/ui/Icon";
@@ -24,9 +23,10 @@ interface AssistantMessage {
 interface AssistantDrawerProps {
   open: boolean;
   scope: VenueScope;
-  period: PeriodPreset;
   periodLabel: string;
   tables: TableEntity[];
+  hourlyOccupancy: HourlyOccupancyPoint[];
+  peakGuests: number;
   rules: RulesConfig;
   onNavigate: (page: AppRoutePage, patch?: Record<string, string | null>) => void;
   onClose: () => void;
@@ -35,16 +35,17 @@ interface AssistantDrawerProps {
 const SUGGESTIONS = [
   "Какие столы требуют внимания?",
   "Где задержки в обслуживании?",
-  "Какие эпизоды по сотрудникам проверить?",
-  "Сколько официантов нужно завтра?",
+  "Какая текущая загрузка зала?",
+  "Сколько официантов нужно по пику?",
 ];
 
 export function AssistantDrawer({
   open,
   scope,
-  period,
   periodLabel,
   tables,
+  hourlyOccupancy,
+  peakGuests,
   rules,
   onNavigate,
   onClose,
@@ -71,14 +72,17 @@ export function AssistantDrawer({
     const seatedGuests = tables.reduce((s, t) => s + t.guests, 0);
 
     if (/завтра|смен|прогноз|сколько.*официант/.test(q)) {
-      const peak = Math.max(...getHourlyOccupancy(scope, period, 10));
-      const need = Math.max(rules.min, Math.ceil(peak / rules.guests));
+      const hourlyPeak = Math.max(0, ...hourlyOccupancy.map((h) => h.maxGuests));
+      const peak = Math.max(peakGuests, hourlyPeak);
+      const need = peak > 0 ? Math.max(rules.min, Math.ceil(peak / rules.guests)) : rules.min;
       return {
         id: `${Date.now()}-bot`,
         sender: "bot",
         paragraphs: [
-          `На завтра ожидается пик около ${peak} гостей одновременно. При нормативе ${rules.guests} гостей на официанта потребуется ${need} официанта.`,
-          `Расчёт: ${peak} / ${rules.guests}, округление вверх; минимум — ${rules.min}. Утвердите состав с учётом фактических бронирований.`,
+          peak > 0
+            ? `По зафиксированным данным за период пик составил ${peak} гостей. При нормативе ${rules.guests} гостей на официанта рекомендуется ${need} официантов.`
+            : `За выбранный период пока нет зафиксированных посадок — рекомендуется минимальный состав смены (${rules.min} официантов).`,
+          `Расчёт: ⌈${peak} / ${rules.guests}⌉, минимум — ${rules.min}.`,
         ],
         linkPage: "forecast",
         linkLabel: "Открыть планирование смен",
@@ -106,26 +110,12 @@ export function AssistantDrawer({
         id: `${Date.now()}-bot`,
         sender: "bot",
         paragraphs: [
-          `По текущему видеосценарию занято столов: ${occupied.length}. В разделе «События» фиксируется момент посадки и ожидания официанта, а также первый контакт.`,
-          `Откройте события обслуживания, чтобы перейти к нужному кадру видеоролика и проверить фактическое время реакции.`,
+          `Сейчас занято столов: ${occupied.length}. В разделе «События» фиксируются моменты посадки, ожидания официанта и подходы к столам.`,
+          `Откройте события обслуживания, чтобы перейти к нужному кадру видео и проверить фактическое время реакции.`,
         ],
         linkPage: "events",
         linkPatch: { eventModule: "service" },
         linkLabel: "Проверить обслуживание",
-      };
-    }
-
-    if (/сотруд|персон|телефон|перерыв/.test(q)) {
-      return {
-        id: `${Date.now()}-bot`,
-        sender: "bot",
-        paragraphs: [
-          `В разделе персонала выделены два эпизода для проверки: использование телефона (5 минут) и задержка возвращения с перерыва (22 минуты при нормативе ${rules.break} мин).`,
-          `Телефон может использоваться по рабочей задаче — управляющий проверяет контекст по видео перед принятием решения.`,
-        ],
-        linkPage: "events",
-        linkPatch: { eventModule: "staff" },
-        linkLabel: "Открыть эпизоды сотрудников",
       };
     }
 
@@ -134,8 +124,8 @@ export function AssistantDrawer({
         id: `${Date.now()}-bot`,
         sender: "bot",
         paragraphs: [
-          `На текущей секунде видео в зале зафиксировано ${seatedGuests} гостей за ${occupied.length} столами.`,
-          `Проверьте динамику по часам и расчёт состава смены в разделе загрузки зала.`,
+          `В зале зафиксировано ${seatedGuests} гостей за ${occupied.length} столами (пик за период — ${peakGuests}).`,
+          `Проверьте почасовой профиль и тепловую карту в разделе «Загрузка зала».`,
         ],
         linkPage: "occupancy",
         linkLabel: "Открыть загрузку зала",
@@ -146,7 +136,7 @@ export function AssistantDrawer({
       id: `${Date.now()}-bot`,
       sender: "bot",
       paragraphs: [
-        "Могу разобрать состояние столов, задержки обслуживания, эпизоды сотрудников и потребность в официантах. Уточните, какое направление вас интересует.",
+        "Могу разобрать состояние столов, задержки обслуживания, фактическую загрузку зала и потребность в официантах по данным API.",
       ],
       linkPage: "home",
       linkLabel: "Перейти к мониторингу",
@@ -209,8 +199,8 @@ export function AssistantDrawer({
               <span className="badge yellow">Аналитика простыми словами</span>
               <h3>Что происходит в ресторане?</h3>
               <p>
-                Спросите о столах, обслуживании или составе смены. Покажу актуальные
-                показатели и связанные события.
+                Спросите о столах, обслуживании или загрузке. Покажу актуальные
+                показатели из API и связанные события.
               </p>
               <div className="suggestion-list">
                 {SUGGESTIONS.map((q) => (
@@ -249,7 +239,7 @@ export function AssistantDrawer({
                     </button>
                   ) : null}
                   <p className="small muted" style={{ marginTop: 10 }}>
-                    Источник: {getVenueName(scope)} · {periodLabel} · синхронизация с видео.
+                    Источник: {getVenueName(scope)} · {periodLabel} · данные API.
                   </p>
                 </div>
               )
@@ -285,7 +275,7 @@ export function AssistantDrawer({
               <Icon name="send" />
             </button>
           </form>
-          <small>Ответы по демонстрационным и видеоданным. Решения принимает управляющий.</small>
+          <small>Ответы формируются по данным видеоаналитики. Решения принимает управляющий.</small>
         </div>
       </div>
     </ModalDialog>

@@ -5,6 +5,7 @@ import { Badge } from "@/shared/ui/Badge";
 import { Icon } from "@/shared/ui/Icon";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
+import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { PageHead } from "@/widgets/app-shell/PageHead";
 
@@ -18,7 +19,7 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
     modules,
     cameras,
     allTables,
-    staff,
+    hourlyOccupancyByVenue,
     allEvents,
     reviews,
     rules,
@@ -42,7 +43,7 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
       dataDate,
       cameraId: null,
       tables: allTables,
-      staff,
+      hourlyOccupancy: aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant),
       events: allEvents,
       reviews,
       rules,
@@ -58,7 +59,7 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
         <div>
           <h2>Выберите камеру</h2>
           <p className="muted small" style={{ marginTop: 7 }}>
-            Подключены 2 камеры мокового коннектора. Сначала разметьте зоны столов, затем запустите наблюдение.
+            Разметьте зоны столов и запустите наблюдение камеры, чтобы получать метрики в реальном времени.
           </p>
         </div>
         <Badge>Камер: {visibleCameras.length}</Badge>

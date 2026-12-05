@@ -4,7 +4,7 @@ import { Icon } from "./Icon";
 interface EmptyStateProps {
   title: string;
   description: string;
-  iconName?: "check" | "file";
+  iconName?: "check" | "file" | "chart";
   action?: ReactNode;
 }
 

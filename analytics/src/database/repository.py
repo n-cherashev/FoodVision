@@ -118,6 +118,75 @@ def save_active_zones(zones: list[dict], restaurant_id: str = "default") -> None
             db.execute(f"DELETE FROM {table_name} WHERE restaurant_id = %s", (restaurant_id,))
 
 
+def load_platform_rules() -> dict:
+    """Load configured platform rules from PostgreSQL, falling back to empty dict."""
+    try:
+        with get_connection() as db:
+            if not db.is_pg:
+                return {}
+            db.execute("SELECT rules::text FROM tables.platform_rules WHERE id = 'default' LIMIT 1")
+            row = db.fetchone()
+            if row and row[0]:
+                parsed = json.loads(row[0]) if isinstance(row[0], str) else row[0]
+                if isinstance(parsed, dict):
+                    return parsed
+    except Exception as e:
+        logger.debug("load_platform_rules note: %s", e)
+    return {}
+
+
+def insert_occupancy_snapshot(
+    restaurant_id: str,
+    session_id: str,
+    video_time: float,
+    seated_guests: int,
+    occupied_tables: int,
+    total_tables: int,
+    total_capacity: int,
+) -> None:
+    """Record a time-stamped occupancy snapshot for hourly and daily analytics."""
+    try:
+        with get_connection() as db:
+            if db.is_pg:
+                db.execute(
+                    """
+                    INSERT INTO tables.occupancy_snapshots (
+                        restaurant_id, session_id, recorded_at, video_position_seconds,
+                        seated_guests, occupied_tables, total_tables, total_capacity
+                    ) VALUES (%s, %s, NOW(), %s, %s, %s, %s, %s)
+                    """,
+                    (
+                        restaurant_id,
+                        session_id,
+                        float(video_time),
+                        int(seated_guests),
+                        int(occupied_tables),
+                        int(total_tables),
+                        int(total_capacity),
+                    ),
+                )
+            else:
+                db.execute(
+                    """
+                    INSERT INTO occupancy_snapshots (
+                        restaurant_id, session_id, recorded_at, video_position_seconds,
+                        seated_guests, occupied_tables, total_tables, total_capacity
+                    ) VALUES (?, ?, CURRENT_TIMESTAMP, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        restaurant_id,
+                        session_id,
+                        float(video_time),
+                        int(seated_guests),
+                        int(occupied_tables),
+                        int(total_tables),
+                        int(total_capacity),
+                    ),
+                )
+    except Exception as e:
+        logger.debug("insert_occupancy_snapshot note: %s", e)
+
+
 def sync_tables(tables: list[tuple[str, int]]) -> None:
     """Ensure table definitions exist."""
     try:
@@ -326,25 +395,6 @@ def sync_table_state(
 
             # Insert transition events if changed
             if row is not None:
-                if not prev_occ and is_occupied:
-                    _insert_table_event(
-                        db,
-                        session_id,
-                        table_id,
-                        "OccupancyChanged",
-                        video_time,
-                        "Стол занят (зафиксированы гости через видеоаналитику)",
-                    )
-                elif prev_occ and not is_occupied:
-                    _insert_table_event(
-                        db,
-                        session_id,
-                        table_id,
-                        "OccupancyChanged",
-                        video_time,
-                        "Стол освободился",
-                    )
-
                 if prev_count == 0 and people_count > 0:
                     _insert_table_event(
                         db,
@@ -362,6 +412,24 @@ def sync_table_state(
                         "PeopleLeft",
                         video_time,
                         "Гости покинули стол",
+                    )
+                elif not prev_occ and is_occupied:
+                    _insert_table_event(
+                        db,
+                        session_id,
+                        table_id,
+                        "OccupancyChanged",
+                        video_time,
+                        "Стол занят (зафиксированы гости через видеоаналитику)",
+                    )
+                elif prev_occ and not is_occupied:
+                    _insert_table_event(
+                        db,
+                        session_id,
+                        table_id,
+                        "OccupancyChanged",
+                        video_time,
+                        "Стол освободился",
                     )
 
             if service_events:

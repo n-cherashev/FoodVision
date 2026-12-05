@@ -1,3 +1,4 @@
+import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { RulesForm } from "@/features/rules-editor/RulesForm";
 import { PageHead } from "@/widgets/app-shell/PageHead";
@@ -11,7 +12,8 @@ export function SettingsPage() {
     saveRules,
     restoreRules,
     allTables,
-    staff,
+    cameras,
+    hourlyOccupancyByVenue,
     allEvents,
     reviews,
     saveReport,
@@ -28,7 +30,7 @@ export function SettingsPage() {
       dataDate,
       cameraId: null,
       tables: allTables,
-      staff,
+      hourlyOccupancy: aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant),
       events: allEvents,
       reviews,
       rules,
@@ -47,6 +49,8 @@ export function SettingsPage() {
       <RulesForm
         key={JSON.stringify(rules)}
         rules={rules}
+        camerasCount={cameras.length}
+        tablesCount={allTables.length}
         onSave={saveRules}
         onRestore={restoreRules}
       />
