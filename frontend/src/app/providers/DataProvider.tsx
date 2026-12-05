@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -24,21 +25,40 @@ import type {
   VenueId,
   VideoScenario,
 } from "@/shared/api/contracts";
+import {
+  fetchPlatformOverview,
+  getCameraStreamUrl,
+  getCameraVideoUrl,
+  mapOverviewToFrontendState,
+  resetRulesRemote,
+  savePlanRemote,
+  saveReviewRemote,
+  saveRulesRemote,
+  startCameraObservation,
+  stopCameraObservation,
+  type BackendOverviewDto,
+} from "@/shared/api/backendClient";
 import { mockDataSource } from "@/shared/api/mockDataSource";
 import { getScopeVenueIds } from "@/shared/mocks/directory";
-import { collectOperationalEvents } from "@/entities/event/model";
 import { useRouter } from "@/app/router/RouterContext";
 
 export type ActiveModal =
   | { type: "table"; venue: VenueId; tableId: number }
   | { type: "person"; personId: string }
   | { type: "event"; eventId: string }
+  | { type: "zones"; venue: VenueId; cameraId: string }
   | { type: "period" }
   | { type: "assistant" }
   | null;
 
 interface DataContextValue {
   dataSource: AnalyticsDataSource;
+  backendConnected: boolean;
+  backendError: string | null;
+  refreshPlatform: () => Promise<void>;
+  startObservation: (venueId: VenueId, cameraId: string) => Promise<void>;
+  stopObservation: (venueId: VenueId, cameraId: string) => Promise<void>;
+  openZoneEditor: (venueId: VenueId, cameraId: string) => void;
   user: AuthUser | null;
   authPresets: AuthUser[];
   loginWithCredentials: (email: string, password: string) => void;
@@ -75,6 +95,39 @@ interface DataContextValue {
 
 const DataContext = createContext<DataContextValue | null>(null);
 
+function makeFallbackScenario(venueId: VenueId): VideoScenario {
+  const isPok = venueId === "pok";
+  return {
+    id: isPok ? "waiter_lifecycle" : "cctv_restaurant_demo",
+    venueId,
+    cameraId: "hall-01",
+    title: isPok ? "Основной зал · На Покровке" : "Основной зал · На Патриарших",
+    subtitle: isPok
+      ? "waiter_table_lifecycle_1080p.mp4 · ожидание подключения"
+      : "cctv_restaurant_demo.mp4 · ожидание подключения",
+    durationSeconds: isPok ? 112.5 : 43.43,
+    defaultPreviewSeconds: 0,
+    sourceUrl: getCameraVideoUrl(venueId, "hall-01"),
+    processedUrl: getCameraVideoUrl(venueId, "hall-01"),
+    streamUrl: getCameraStreamUrl(venueId, "hall-01", "video"),
+    cameraStatus: "idle",
+    zonesCount: 0,
+    videoTime: 0,
+    posterUrl: `${import.meta.env.BASE_URL}demo/${
+      isPok ? "waiter_table_lifecycle_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
+    }`,
+    totalSeats: 0,
+    evaluateAt: () => ({
+      tables: [],
+      seatedGuests: 0,
+      staffAtTables: 0,
+      avgApproachMinutes: 0,
+      avgCleaningMinutes: 0,
+      events: [],
+    }),
+  };
+}
+
 export function DataProvider({
   dataSource = mockDataSource,
   children,
@@ -82,7 +135,7 @@ export function DataProvider({
   dataSource?: AnalyticsDataSource;
   children: ReactNode;
 }) {
-  const { restaurant, period, go, page } = useRouter();
+  const { restaurant, go, page } = useRouter();
 
   const [user, setUser] = useState<AuthUser | null>(() => dataSource.getStoredSession());
   const [rules, setRules] = useState<RulesConfig>(() => dataSource.getRules());
@@ -92,18 +145,14 @@ export function DataProvider({
   const [plans, setPlans] = useState<SavedPlan[]>(() => dataSource.getPlans());
   const [reports, setReports] = useState<SavedReport[]>(() => dataSource.getReports());
 
-  const scenariosByVenue = useMemo<Record<VenueId, VideoScenario>>(
-    () => ({
-      pat: dataSource.getScenarioByVenue("pat"),
-      pok: dataSource.getScenarioByVenue("pok"),
-    }),
-    [dataSource]
-  );
+  const [overview, setOverview] = useState<BackendOverviewDto | null>(null);
+  const [backendConnected, setBackendConnected] = useState(false);
+  const [backendError, setBackendError] = useState<string | null>(null);
 
-  const [videoTimes, setVideoTimes] = useState<Record<VenueId, number>>(() => ({
-    pat: dataSource.getScenarioByVenue("pat").defaultPreviewSeconds,
-    pok: dataSource.getScenarioByVenue("pok").defaultPreviewSeconds,
-  }));
+  const [videoTimes, setVideoTimes] = useState<Record<VenueId, number>>({
+    pat: 0,
+    pok: 0,
+  });
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -117,12 +166,107 @@ export function DataProvider({
     }, 4500);
   }, []);
 
+  const refreshPlatform = useCallback(async () => {
+    try {
+      const next = await fetchPlatformOverview();
+      setOverview(next);
+      setRules(next.rules);
+      setReviews(next.reviews);
+      setPlans(next.plans);
+      setBackendConnected(true);
+      setBackendError(null);
+
+      setVideoTimes((prev) => {
+        const updated = { ...prev };
+        for (const v of next.venues) {
+          if (v.camera.status === "running") {
+            updated[v.id] = v.camera.videoTime;
+          }
+        }
+        return updated;
+      });
+    } catch (err) {
+      setBackendConnected(false);
+      setBackendError(err instanceof Error ? err.message : "Нет связи с backend");
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshPlatform();
+    const timer = window.setInterval(() => {
+      void refreshPlatform();
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [refreshPlatform]);
+
+  const mapped = useMemo(() => {
+    if (!overview) {
+      return {
+        venues: dataSource.getVenues(),
+        cameras: dataSource.getCameras("all").map((c) => ({
+          ...c,
+          status: "idle" as const,
+          zonesCount: 0,
+          zone: "Загрузка с backend…",
+        })),
+        scenariosByVenue: {
+          pat: makeFallbackScenario("pat"),
+          pok: makeFallbackScenario("pok"),
+        } as Record<VenueId, VideoScenario>,
+        allTables: [] as TableEntity[],
+        allEvents: [] as OperationalEvent[],
+      };
+    }
+    return mapOverviewToFrontendState(overview, rules);
+  }, [dataSource, overview, rules]);
+
+  const cameras = useMemo(() => {
+    const scopeIds = getScopeVenueIds(restaurant);
+    return mapped.cameras.filter((c) => scopeIds.includes(c.venueId));
+  }, [mapped.cameras, restaurant]);
+
+  const scopedTables = useMemo(() => {
+    const scopeIds = getScopeVenueIds(restaurant);
+    return mapped.allTables.filter((t) => scopeIds.includes(t.venue));
+  }, [mapped.allTables, restaurant]);
+
+  const scopedEvents = useMemo(() => {
+    const scopeIds = getScopeVenueIds(restaurant);
+    return mapped.allEvents.filter((e) => scopeIds.includes(e.venue));
+  }, [mapped.allEvents, restaurant]);
+
   const setVideoTime = useCallback((venue: VenueId, seconds: number) => {
     setVideoTimes((prev) => {
       if (Math.abs(prev[venue] - seconds) < 0.15) return prev;
       return { ...prev, [venue]: seconds };
     });
   }, []);
+
+  const startObservation = useCallback(
+    async (venueId: VenueId, cameraId: string) => {
+      try {
+        await startCameraObservation(venueId, cameraId);
+        await refreshPlatform();
+        showToast("Наблюдение запущено");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Не удалось запустить наблюдение");
+      }
+    },
+    [refreshPlatform, showToast]
+  );
+
+  const stopObservation = useCallback(
+    async (venueId: VenueId, cameraId: string) => {
+      try {
+        await stopCameraObservation(venueId, cameraId);
+        await refreshPlatform();
+        showToast("Наблюдение остановлено");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Не удалось остановить наблюдение");
+      }
+    },
+    [refreshPlatform, showToast]
+  );
 
   const loginWithCredentials = useCallback(
     (email: string, password: string) => {
@@ -152,61 +296,67 @@ export function DataProvider({
   }, [dataSource, go, page]);
 
   const modules = useMemo(() => dataSource.getModules(), [dataSource]);
-  const venues = useMemo(() => dataSource.getVenues(), [dataSource]);
   const authPresets = useMemo(() => dataSource.getAuthPresets(), [dataSource]);
-  const cameras = useMemo(() => dataSource.getCameras(restaurant), [dataSource, restaurant]);
   const staff = useMemo(() => dataSource.getStaff(restaurant), [dataSource, restaurant]);
-
-  const allTables = useMemo(
-    () =>
-      getScopeVenueIds(restaurant).flatMap(
-        (venueId) => scenariosByVenue[venueId].evaluateAt(videoTimes[venueId], rules).tables
-      ),
-    [restaurant, scenariosByVenue, videoTimes, rules]
-  );
-
-  const allEvents = useMemo(
-    () =>
-      collectOperationalEvents({
-        scope: restaurant,
-        period,
-        rules,
-        scenariosByVenue,
-        videoTimes,
-      }),
-    [restaurant, period, rules, scenariosByVenue, videoTimes]
-  );
 
   const saveRules = useCallback(
     (next: RulesConfig) => {
-      dataSource.saveRules(next);
       setRules(next);
-      showToast("Нормативы сохранены");
+      void saveRulesRemote(next)
+        .then((saved) => {
+          setRules(saved);
+          showToast("Нормативы сохранены в БД");
+        })
+        .catch(() => {
+          dataSource.saveRules(next);
+          showToast("Нормативы сохранены локально");
+        });
     },
     [dataSource, showToast]
   );
 
   const restoreRules = useCallback(() => {
-    const defaults = dataSource.resetRules();
-    setRules(defaults);
-    showToast("Исходные нормативы восстановлены");
+    void resetRulesRemote()
+      .then((defaults) => {
+        setRules(defaults);
+        showToast("Исходные нормативы восстановлены");
+      })
+      .catch(() => {
+        const defaults = dataSource.resetRules();
+        setRules(defaults);
+        showToast("Исходные нормативы восстановлены");
+      });
   }, [dataSource, showToast]);
 
   const saveReview = useCallback(
     (eventId: string, review: EventReview) => {
-      const next = dataSource.saveReview(eventId, review);
-      setReviews(next);
       setActiveModal(null);
-      showToast("Решение сохранено");
+      void saveReviewRemote(eventId, review)
+        .then((next) => {
+          setReviews(next);
+          showToast("Решение сохранено в БД");
+        })
+        .catch(() => {
+          const next = dataSource.saveReview(eventId, review);
+          setReviews(next);
+          showToast("Решение сохранено локально");
+        });
     },
     [dataSource, showToast]
   );
 
   const savePlan = useCallback(
     (plan: SavedPlan) => {
-      const next = dataSource.savePlan(plan);
-      setPlans(next);
-      showToast("План смены сохранён в этом браузере");
+      void savePlanRemote(plan)
+        .then((next) => {
+          setPlans(next);
+          showToast("План смены сохранён в БД");
+        })
+        .catch(() => {
+          const next = dataSource.savePlan(plan);
+          setPlans(next);
+          showToast("План смены сохранён локально");
+        });
     },
     [dataSource, showToast]
   );
@@ -223,24 +373,31 @@ export function DataProvider({
   const value = useMemo<DataContextValue>(
     () => ({
       dataSource,
+      backendConnected,
+      backendError,
+      refreshPlatform,
+      startObservation,
+      stopObservation,
+      openZoneEditor: (venue, cameraId) =>
+        setActiveModal({ type: "zones", venue, cameraId }),
       user,
       authPresets,
       loginWithCredentials,
       loginAsPreset,
       logout,
       modules,
-      venues,
+      venues: mapped.venues,
       cameras,
       staff,
       rules,
       reviews,
       plans,
       reports,
-      scenariosByVenue,
+      scenariosByVenue: mapped.scenariosByVenue,
       videoTimes,
       setVideoTime,
-      allTables,
-      allEvents,
+      allTables: scopedTables,
+      allEvents: scopedEvents,
       saveRules,
       restoreRules,
       saveReview,
@@ -258,24 +415,29 @@ export function DataProvider({
     }),
     [
       dataSource,
+      backendConnected,
+      backendError,
+      refreshPlatform,
+      startObservation,
+      stopObservation,
       user,
       authPresets,
       loginWithCredentials,
       loginAsPreset,
       logout,
       modules,
-      venues,
+      mapped.venues,
+      mapped.scenariosByVenue,
       cameras,
       staff,
       rules,
       reviews,
       plans,
       reports,
-      scenariosByVenue,
       videoTimes,
       setVideoTime,
-      allTables,
-      allEvents,
+      scopedTables,
+      scopedEvents,
       saveRules,
       restoreRules,
       saveReview,

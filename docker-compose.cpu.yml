@@ -1,0 +1,12 @@
+services:
+  analytics:
+    environment:
+      DEVICE: cpu
+      HALF: "false"
+      MODEL_PATH: /app/models/yolo11x-pose.onnx
+      IMGSZ: "640"
+      INFERENCE_STRIDE: "1"
+      ASYNC_INFERENCE: "true"
+      STREAM_FPS: "15"
+      SHOW_DASHBOARD: "false"
+      TORCH_NUM_THREADS: "4"

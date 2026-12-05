@@ -41,8 +41,13 @@ public sealed class SaveTableZonesHandler(ITableZoneRepository repository)
         CancellationToken cancellationToken = default)
     {
         var entities = command.Zones.Select(dto =>
-            new TableZone(
-                dto.Id,
+        {
+            var rawId = string.IsNullOrWhiteSpace(dto.Id) ? dto.Name : dto.Id;
+            var scopedId = command.RestaurantId != "default" && !rawId.Contains(':')
+                ? $"{command.RestaurantId}:{rawId}"
+                : rawId;
+            return new TableZone(
+                scopedId,
                 dto.Name,
                 dto.Capacity,
                 new TableGeometry(
@@ -50,8 +55,8 @@ public sealed class SaveTableZonesHandler(ITableZoneRepository repository)
                     dto.CountingPolygon.Select(p => new TablePoint(p.X, p.Y)).ToList()
                 ),
                 command.RestaurantId
-            )
-        ).ToList();
+            );
+        }).ToList();
 
         await repository.SaveAll(entities, command.RestaurantId, cancellationToken);
 

@@ -36,6 +36,22 @@ export interface Venue {
   scenarioId: string;
 }
 
+export type CameraStatus = "idle" | "starting" | "running" | "stopped" | "error";
+
+export interface TablePointDto {
+  x: number;
+  y: number;
+}
+
+export interface TableZoneDto {
+  id: string;
+  name: string;
+  capacity: number;
+  displayPolygon: TablePointDto[];
+  countingPolygon: TablePointDto[];
+  isActive?: boolean;
+}
+
 export interface Camera {
   id: string;
   venueId: VenueId;
@@ -44,6 +60,12 @@ export interface Camera {
   modules: ModuleId[];
   zone: string;
   scenarioId: string;
+  status?: CameraStatus;
+  videoFilename?: string;
+  zonesCount?: number;
+  videoTime?: number;
+  durationSeconds?: number;
+  error?: string | null;
 }
 
 export interface TableTimelineStep {
@@ -102,6 +124,11 @@ export interface VideoScenario {
   defaultPreviewSeconds: number;
   sourceUrl: string;
   processedUrl: string;
+  streamUrl?: string;
+  cameraStatus?: CameraStatus;
+  zonesCount?: number;
+  videoTime?: number;
+  cameraError?: string | null;
   posterUrl: string;
   totalSeats: number;
   evaluateAt: (

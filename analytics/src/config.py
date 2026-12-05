@@ -15,6 +15,14 @@ class Settings(BaseSettings):
     TABLE_MODEL_PATH: str = "models/yolo11x.onnx"
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/foodvision"
     SESSION_ID: str = "live-stream"
+    DEVICE: str = "auto"
+    HALF: bool | None = None
+    INFERENCE_STRIDE: int = Field(1, ge=1)
+    ASYNC_INFERENCE: bool = False
+    STREAM_FPS: float = Field(0.0, ge=0.0)
+    TORCH_NUM_THREADS: int = Field(0, ge=0)
+    DEMO_VIDEOS_DIR: str = ""
+    AUTO_START_CAMERAS: bool = False
     CONF: float = 0.25
     IOU: float = 0.50
     IMGSZ: int = 960
@@ -54,3 +62,16 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def get_demo_videos_dir() -> Path:
+    """Resolve directory containing the default mock-connector demo MP4 files."""
+    if settings.DEMO_VIDEOS_DIR:
+        return Path(settings.DEMO_VIDEOS_DIR)
+    in_container = PROJECT_ROOT / "demo"
+    if in_container.exists():
+        return in_container
+    repo_demo = PROJECT_ROOT.parent / "frontend" / "public" / "demo"
+    if repo_demo.exists():
+        return repo_demo
+    return PROJECT_ROOT / "videos"

@@ -2,11 +2,13 @@
 
 import logging
 from pathlib import Path
+from typing import Any
 import cv2
 import numpy as np
 from ultralytics import YOLO
 
 from config import PROJECT_ROOT, settings
+from utils.device import resolve_device, select_predict_device
 
 logger = logging.getLogger(__name__)
 
@@ -14,7 +16,7 @@ logger = logging.getLogger(__name__)
 class TableDetector:
     """Detects tables and generates initial display and seating polygons."""
 
-    def __init__(self, model_path: str | None = None):
+    def __init__(self, model_path: str | None = None, device: str | None = None):
         if model_path is None:
             model_path = getattr(settings, "TABLE_MODEL_PATH", "models/yolo11x.onnx")
 
@@ -28,37 +30,46 @@ class TableDetector:
         else:
             model_path = str(full_path)
 
+        resolved = resolve_device(str(device or getattr(settings, "DEVICE", "auto")))
+        self.device = select_predict_device(model_path, resolved)
+
         try:
             self.model = YOLO(model_path, task="detect")
-            logger.info("TableDetector loaded model from %s", model_path)
+            logger.info("TableDetector loaded model from %s (device=%s)", model_path, self.device)
         except Exception as e:
             logger.warning("Failed to load %s (%s), falling back to yolo11s.pt", model_path, e)
             self.model = YOLO("yolo11s.pt", task="detect")
+            self.device = resolved
 
     def detect_tables(self, frame: np.ndarray, conf: float = 0.15) -> list[dict]:
         """Detect dining tables in frame and return suggested polygons."""
         h, w = frame.shape[:2]
 
         # COCO class 60 is 'dining table'
+        boxes: Any = []
+        confidences: Any = []
         try:
-            results = self.model.predict(
-                frame,
-                classes=[60],
-                conf=conf,
-                verbose=False,
-            )[0]
-            boxes = results.boxes.xyxy.cpu().numpy()
-            confidences = results.boxes.conf.cpu().numpy()
+            pred_list = list(
+                self.model.predict(
+                    frame,
+                    classes=[60],
+                    conf=conf,
+                    device=self.device,
+                    verbose=False,
+                )
+            )
+            results: Any = pred_list[0]
+            if results.boxes is not None:
+                boxes = results.boxes.xyxy.cpu().numpy()
+                confidences = results.boxes.conf.cpu().numpy()
         except Exception as e:
             logger.error("Error running table prediction: %s", e)
-            boxes = []
-            confidences = []
 
         # Sort tables by confidence descending for NMS
-        sorted_indices = []
+        sorted_indices: list[int] = []
         if len(boxes) > 0:
             order = np.argsort(-confidences)
-            keep = []
+            keep: list[int] = []
             for i in order:
                 box_i = boxes[i]
                 overlap = False

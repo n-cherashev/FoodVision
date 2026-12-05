@@ -1,3 +1,4 @@
+using FoodVision.Api.Services;
 using FoodVision.Shared.Core.Abstractions;
 using FoodVision.Tables.Application.Features;
 using FoodVision.Tables.Contracts;
@@ -8,7 +9,7 @@ namespace FoodVision.Api.Presentation;
 
 [ApiController]
 [Route("api/tables")]
-public sealed class TablesController(IDispatcher dispatcher) : ControllerBase
+public sealed class TablesController(IDispatcher dispatcher, AnalyticsClient analyticsClient) : ControllerBase
 {
     [HttpGet("{sessionId}")]
     public async Task<IActionResult> GetSessionTables(string sessionId, CancellationToken cancellationToken)
@@ -24,6 +25,14 @@ public sealed class TablesController(IDispatcher dispatcher) : ControllerBase
         var result = await dispatcher.Send<TableSessionStateDto, GetTableSessionStateQuery>(
             new(sessionId, tableId), cancellationToken);
         if (result.IsFailure) return NotFound(new { error = result.Error });
+        return Ok(result.Value);
+    }
+
+    [HttpGet("{sessionId}/events")]
+    public async Task<IActionResult> GetSessionEvents(string sessionId, CancellationToken cancellationToken)
+    {
+        var result = await dispatcher.Send<IReadOnlyList<TableEventDto>, GetSessionEventsQuery>(
+            new(sessionId), cancellationToken);
         return Ok(result.Value);
     }
 
@@ -80,6 +89,10 @@ public sealed class TablesController(IDispatcher dispatcher) : ControllerBase
     {
         var result = await dispatcher.Send<IReadOnlyList<TableZoneDto>, SaveTableZonesCommand>(new(zones, restaurantId), cancellationToken);
         if (result.IsFailure) return BadRequest(new { error = result.Error });
+        if (restaurantId != "default")
+        {
+            await analyticsClient.ReloadCameraZonesAsync(restaurantId, "hall-01", cancellationToken);
+        }
         return Ok(result.Value);
     }
 }

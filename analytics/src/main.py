@@ -12,10 +12,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
-from config import PROJECT_ROOT, REGIONS_CONFIG_PATH, settings
+from config import PROJECT_ROOT, REGIONS_CONFIG_PATH, get_demo_videos_dir, settings
 from counting.load_regions import load_zones
 from database.connection import init_database
 from database.repository import load_active_zones, save_active_zones, sync_tables
+from services.camera_connector import camera_manager
 from video_processing import (
     get_frame_at,
     get_latest_raw_frame,
@@ -65,13 +66,13 @@ class ConnectionCloseMiddleware:
 async def lifespan(app: FastAPI):
     _prepare_database()
     try:
-        start_processing()
+        await camera_manager.auto_start_if_configured()
     except Exception:
-        logger.exception("Video processing could not start")
-        stop_processing()
+        logger.exception("Auto-starting mock cameras failed")
     try:
         yield
     finally:
+        await camera_manager.stop_all()
         stop_processing()
 
 
@@ -94,6 +95,10 @@ if FRONTEND_DIR.exists():
 
 if VIDEOS_DIR.exists():
     app.mount("/videos", StaticFiles(directory=VIDEOS_DIR), name="videos")
+
+demo_dir = get_demo_videos_dir()
+if demo_dir.exists():
+    app.mount("/demo", StaticFiles(directory=demo_dir), name="demo")
 
 
 @app.get("/")
@@ -203,6 +208,8 @@ def list_videos():
 @app.post("/api/video/upload")
 async def upload_video(file: UploadFile = File(...)):
     """Upload a new video file and switch playback to it."""
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Filename required")
     out_dir = PROJECT_ROOT / "videos"
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / file.filename
@@ -260,35 +267,147 @@ async def autodetect_tables(time: float | None = None, file: UploadFile | None =
 
 @app.get("/api/tables/zones")
 @app.get("/api/tables")
-def get_tables():
+def get_tables(restaurant_id: str | None = None):
     """Return currently active table zones from DB."""
-    return load_active_zones()
+    return load_active_zones(
+        restaurant_id=restaurant_id,
+        fallback_to_file=(restaurant_id is None or restaurant_id == "default"),
+    )
 
 
 @app.post("/api/tables/reload")
-def reload_tables(payload: dict | list | None = None):
+async def reload_tables(payload: dict | list | None = None, restaurant_id: str = "default"):
     """Save updated zones to DB and hot-reload them into the video processor."""
     zones = None
     if isinstance(payload, list):
         zones = payload
     elif isinstance(payload, dict):
         zones = payload.get("tables") or payload.get("zones")
+        restaurant_id = payload.get("restaurantId") or payload.get("restaurant_id") or restaurant_id
 
-    if zones:
-        save_active_zones(zones)
+    if zones is not None:
+        save_active_zones(zones, restaurant_id=restaurant_id)
 
-    reload_processor_zones(zones)
-    active = load_active_zones()
+    if restaurant_id != "default":
+        await camera_manager.reload_camera_zones(restaurant_id, "hall-01")
+    else:
+        reload_processor_zones(zones)
+    active = load_active_zones(restaurant_id=restaurant_id, fallback_to_file=False)
     return {"success": True, "count": len(active), "zones": active}
+
+
+@app.get("/api/cameras")
+def list_mock_cameras():
+    """List pre-configured mock camera connectors and their pipeline status."""
+    return {"cameras": camera_manager.list_cameras()}
+
+
+@app.get("/api/cameras/{venue_id}/{camera_id}")
+def get_mock_camera(venue_id: str, camera_id: str):
+    try:
+        return camera_manager.get_camera_summary(venue_id, camera_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/cameras/{venue_id}/{camera_id}/start")
+async def start_mock_camera(venue_id: str, camera_id: str):
+    try:
+        return await camera_manager.start_camera(venue_id, camera_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/cameras/{venue_id}/{camera_id}/stop")
+async def stop_mock_camera(venue_id: str, camera_id: str):
+    try:
+        return await camera_manager.stop_camera(venue_id, camera_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.post("/api/cameras/{venue_id}/{camera_id}/reload-zones")
+async def reload_mock_camera_zones(venue_id: str, camera_id: str):
+    try:
+        count = await camera_manager.reload_camera_zones(venue_id, camera_id)
+        return {"success": True, "count": count}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/cameras/{venue_id}/{camera_id}/frame")
+async def get_mock_camera_frame(venue_id: str, camera_id: str, time: float | None = None):
+    try:
+        frame, ts = await camera_manager.get_frame_at(venue_id, camera_id, time)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+    if frame is None:
+        raise HTTPException(status_code=404, detail="Frame not available")
+
+    ret, jpeg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    if not ret:
+        raise HTTPException(status_code=500, detail="Failed to encode frame")
+
+    return Response(
+        content=jpeg.tobytes(),
+        media_type="image/jpeg",
+        headers={
+            "X-Video-Time": str(ts),
+            "X-Frame-Width": str(frame.shape[1]),
+            "X-Frame-Height": str(frame.shape[0]),
+            "Access-Control-Expose-Headers": "X-Video-Time, X-Frame-Width, X-Frame-Height",
+        },
+    )
+
+
+@app.get("/api/cameras/{venue_id}/{camera_id}/video")
+def get_mock_camera_video(venue_id: str, camera_id: str):
+    try:
+        state = camera_manager.get_state(venue_id, camera_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    path = camera_manager.resolve_video_path(state.spec)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail=f"Video '{path.name}' not found")
+    return FileResponse(path, media_type="video/mp4", filename=path.name)
+
+
+@app.post("/api/cameras/{venue_id}/{camera_id}/autodetect")
+async def autodetect_mock_camera_tables(venue_id: str, camera_id: str, time: float | None = None):
+    try:
+        return await camera_manager.autodetect_tables(venue_id, camera_id, time)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@app.get("/api/cameras/{venue_id}/{camera_id}/stream")
+async def stream_mock_camera(venue_id: str, camera_id: str, mode: str = "video"):
+    try:
+        camera_manager.get_state(venue_id, camera_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return StreamingResponse(
+        camera_manager.stream_frames(venue_id, camera_id, mode=mode),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
 
 
 @app.get("/api/status")
 def get_status():
     return {
         "status": "running",
+        "device": settings.DEVICE,
         "video_path": settings.VIDEO_PATH,
         "model_path": settings.MODEL_PATH,
         "show_dashboard": settings.SHOW_DASHBOARD,
+        "cameras": camera_manager.list_cameras(),
     }
 
 

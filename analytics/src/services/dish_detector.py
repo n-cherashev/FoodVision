@@ -8,6 +8,7 @@ import numpy as np
 from ultralytics import YOLO
 
 from config import PROJECT_ROOT, settings
+from utils.device import resolve_device, select_predict_device
 
 logger = logging.getLogger(__name__)
 
@@ -36,10 +37,12 @@ DISH_COCO_CLASS_IDS: tuple[int, ...] = (
 class DishDetector:
     """Detects tableware, drinks, and food inside configured table polygons."""
 
-    def __init__(self, model_path: str | None = None, conf: float | None = None):
+    def __init__(self, model_path: str | None = None, conf: float | None = None, device: str | None = None):
         if model_path is None:
             model_path = getattr(settings, "TABLE_MODEL_PATH", "models/yolo11x.onnx")
         self.conf = conf if conf is not None else getattr(settings, "DISH_DETECTION_CONF", 0.20)
+        resolved = resolve_device(str(device or getattr(settings, "DEVICE", "auto")))
+        self.device = select_predict_device(model_path, resolved)
         self.model = self._load_model(model_path)
 
     def _load_model(self, model_path: str):
@@ -75,6 +78,7 @@ class DishDetector:
                 frame,
                 classes=list(DISH_COCO_CLASS_IDS),
                 conf=self.conf,
+                device=self.device,
                 verbose=False,
             )[0]
             boxes = prediction.boxes.xyxy.cpu().numpy()

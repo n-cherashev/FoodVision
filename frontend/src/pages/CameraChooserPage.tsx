@@ -15,18 +15,21 @@ interface CameraChooserPageProps {
 export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
   const { restaurant, period, periodLabel, dataDate, url } = useRouter();
   const {
-    dataSource,
     modules,
+    cameras,
     allTables,
     staff,
     allEvents,
     reviews,
     rules,
     saveReport,
+    openZoneEditor,
+    startObservation,
+    stopObservation,
   } = useAppData();
 
   const mod = modules[moduleId];
-  const visibleCameras = dataSource.getCameras(restaurant, moduleId);
+  const visibleCameras = cameras.filter((c) => c.modules.includes(moduleId));
 
   function handleExport() {
     const report = createAndDownloadReport({
@@ -55,38 +58,83 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
         <div>
           <h2>Выберите камеру</h2>
           <p className="muted small" style={{ marginTop: 7 }}>
-            Показаны камеры, на которых подключено направление «{mod.name}».
+            Подключены 2 камеры мокового коннектора. Сначала разметьте зоны столов, затем запустите наблюдение.
           </p>
         </div>
         <Badge>Камер: {visibleCameras.length}</Badge>
       </div>
 
       <div className="camera-grid">
-        {visibleCameras.map((cam) => (
-          <Link
-            key={`${cam.venueId}-${cam.id}`}
-            className="camera-card"
-            to={url(moduleId, { restaurant: cam.venueId, camera: cam.id })}
-          >
-            <div className="camera-illustration">
-              <span className="camera-id">{cam.code}</span>
-              <Icon name="camera" />
-              <Badge color="green">Видео подключено</Badge>
-            </div>
-            <div className="camera-card-body">
-              <h2>{cam.name}</h2>
-              <p>
-                {getVenueName(cam.venueId)}
-                <br />
-                {cam.zone}
-              </p>
-              <div className="camera-card-bottom">
-                <span>Открыть аналитику</span>
-                <Icon name={mod.icon} />
+        {visibleCameras.map((cam) => {
+          const isRunning = cam.status === "running";
+          const zonesCount = cam.zonesCount ?? 0;
+          const badgeColor = isRunning ? "green" : zonesCount > 0 ? "amber" : "";
+          const statusLabel = isRunning
+            ? "Наблюдение активно"
+            : zonesCount > 0
+              ? `Готово (${zonesCount} зон)`
+              : "Зоны не заданы";
+
+          return (
+            <div key={`${cam.venueId}-${cam.id}`} className="camera-card">
+              <Link
+                className="camera-card-link"
+                to={url(moduleId, { restaurant: cam.venueId, camera: cam.id })}
+              >
+                <div className="camera-illustration">
+                  <span className="camera-id">{cam.code}</span>
+                  <Icon name="camera" />
+                  <Badge color={badgeColor}>{statusLabel}</Badge>
+                </div>
+                <div className="camera-card-body">
+                  <h2>{cam.name}</h2>
+                  <p>
+                    {getVenueName(cam.venueId)}
+                    <br />
+                    {cam.videoFilename ? `${cam.videoFilename} · ` : ""}
+                    {cam.zone}
+                  </p>
+                  <div className="camera-card-bottom">
+                    <span>Открыть аналитику</span>
+                    <Icon name={mod.icon} />
+                  </div>
+                </div>
+              </Link>
+              <div className="camera-card-actions">
+                <button
+                  type="button"
+                  className="btn ghost small-btn"
+                  onClick={() => openZoneEditor(cam.venueId, cam.id)}
+                >
+                  Разметка зон
+                </button>
+                {isRunning ? (
+                  <button
+                    type="button"
+                    className="btn ghost small-btn"
+                    onClick={() => void stopObservation(cam.venueId, cam.id)}
+                  >
+                    Остановить
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn small-btn"
+                    onClick={() => {
+                      if (zonesCount === 0) {
+                        openZoneEditor(cam.venueId, cam.id);
+                      } else {
+                        void startObservation(cam.venueId, cam.id);
+                      }
+                    }}
+                  >
+                    {zonesCount === 0 ? "Настроить и запустить" : "Запустить"}
+                  </button>
+                )}
               </div>
             </div>
-          </Link>
-        ))}
+          );
+        })}
       </div>
     </>
   );

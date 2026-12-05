@@ -1,6 +1,12 @@
 """Per-frame video processing: detection, filtering, counting, service state, drawing."""
 
+from __future__ import annotations
+
+from concurrent.futures import Future, ThreadPoolExecutor
+import threading
 import time
+from typing import Any, cast
+
 import cv2
 import numpy as np
 import supervision as sv
@@ -17,6 +23,12 @@ from filters.standing_filter import StandingFilter
 from services.dish_detector import DishDetector
 from services.occupancy_service import OccupancyService
 from services.table_state_machine import TableServiceStateMachine
+from utils.device import (
+    configure_torch_threads,
+    resolve_device,
+    resolve_half,
+    select_predict_device,
+)
 
 _STATE_COLORS: dict[str, sv.Color] = {
     "available": sv.Color(34, 197, 94),       # #22C55E
@@ -57,7 +69,7 @@ def filter_containment(detections: sv.Detections, ios_thresh: float = 0.50) -> s
     boxes = detections.xyxy
     confs = detections.confidence
     order = np.argsort(-confs) if confs is not None else np.arange(len(boxes))
-    keep = []
+    keep: list[int] = []
     for i in order:
         box_i = boxes[i]
         area_i = (box_i[2] - box_i[0]) * (box_i[3] - box_i[1])
@@ -75,8 +87,8 @@ def filter_containment(detections: sv.Detections, ios_thresh: float = 0.50) -> s
                 suppressed = True
                 break
         if not suppressed:
-            keep.append(i)
-    return detections[np.array(sorted(keep))]
+            keep.append(int(i))
+    return cast(sv.Detections, detections[np.array(sorted(keep))])
 
 
 class VideoProcessor:
@@ -87,9 +99,45 @@ class VideoProcessor:
     ``OccupancyService``.
     """
 
-    def __init__(self, dish_detector: DishDetector | None = None):
-        self.model = YOLO(settings.MODEL_PATH)
-        self.dish_detector = dish_detector if dish_detector is not None else DishDetector()
+    def __init__(
+        self,
+        dish_detector: DishDetector | None = None,
+        *,
+        restaurant_id: str = "default",
+        session_id: str | None = None,
+        zones_config: list[dict] | None = None,
+        pose_model: YOLO | None = None,
+        predict_lock: threading.Lock | None = None,
+        device: str | None = None,
+        inference_stride: int | None = None,
+        async_inference: bool | None = None,
+    ):
+        configure_torch_threads(getattr(settings, "TORCH_NUM_THREADS", 0))
+        resolved_device = resolve_device(str(device or getattr(settings, "DEVICE", "auto")))
+        self.device = select_predict_device(settings.MODEL_PATH, resolved_device)
+        self.half = resolve_half(self.device, getattr(settings, "HALF", None))
+        self.inference_stride = max(
+            1, int(inference_stride if inference_stride is not None else getattr(settings, "INFERENCE_STRIDE", 1))
+        )
+        self.async_inference = bool(
+            async_inference
+            if async_inference is not None
+            else getattr(settings, "ASYNC_INFERENCE", False)
+        )
+        self._inference_executor: ThreadPoolExecutor | None = (
+            ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"cv-{restaurant_id}")
+            if self.async_inference
+            else None
+        )
+        self._pending_inference: Future[tuple[Any, ...]] | None = None
+
+        self.restaurant_id = restaurant_id
+        self.session_id = session_id or settings.SESSION_ID
+        self._predict_lock = predict_lock
+        self.model = pose_model if pose_model is not None else YOLO(settings.MODEL_PATH, task="pose")
+        self.dish_detector = (
+            dish_detector if dish_detector is not None else DishDetector(device=resolved_device)
+        )
         self.conf = settings.CONF
         self.iou = settings.IOU
         self.imgsz = settings.IMGSZ
@@ -113,13 +161,18 @@ class VideoProcessor:
         self._run_start_video_time: float | None = None
         self._last_dish_check_time: float | None = None
         self._last_dishes_by_table: dict[str, bool] = {}
+        self._frame_counter: int = 0
+        self._cached_inference: tuple | None = None
 
-        self.reload_zones()
+        self.reload_zones(zones_config)
 
     def reload_zones(self, zones_config: list[dict] | None = None) -> None:
         """Reload table zones from database or config without restarting."""
         if zones_config is None:
-            zones_config = load_active_zones()
+            zones_config = load_active_zones(
+                restaurant_id=self.restaurant_id if self.restaurant_id != "default" else None,
+                fallback_to_file=(self.restaurant_id == "default"),
+            )
 
         self.tables = [
             {"id": config["name"], "max": config["max"]} for config in zones_config
@@ -188,12 +241,18 @@ class VideoProcessor:
             )
             for config in zones_config
         }
-        self.occupancy = OccupancyService([config["name"] for config in zones_config])
+        self.occupancy = OccupancyService(
+            [config["name"] for config in zones_config],
+            session_id=self.session_id,
+            restaurant_id=self.restaurant_id,
+        )
         self._run_start_video_time = None
         self._last_dish_check_time = None
         self._last_dishes_by_table = {config["name"]: False for config in zones_config}
         self._last_synced_counts = {}
         self._last_synced_states = {}
+        self._frame_counter = 0
+        self._cached_inference = None
 
     def begin_run(self) -> None:
         """Called once when a processing run starts (or loops)."""
@@ -208,6 +267,21 @@ class VideoProcessor:
         self._last_synced_counts = {}
         self._last_synced_states = {}
         self._last_sync_time = 0.0
+        self._frame_counter = 0
+        self._cached_inference = None
+
+    def close(self) -> None:
+        """Release any background inference executor held by this processor."""
+        if self._pending_inference is not None:
+            self._pending_inference.cancel()
+            self._pending_inference = None
+        if self._inference_executor is not None:
+            self._inference_executor.shutdown(wait=False)
+            self._inference_executor = None
+
+    def warmup(self, frame: np.ndarray, video_time: float = 0.0) -> None:
+        """Run initial synchronous inference on frame 0 so streaming starts immediately."""
+        self._cached_inference = self._run_pose_and_dishes(frame, video_time)
 
     def end_run(self, last_video_time: float) -> None:
         """Called once when a processing run ends (see ``OccupancyService``)."""
@@ -287,15 +361,32 @@ class VideoProcessor:
 
         return staff_counts, assigned_labels
 
-    def process_frame(self, frame, video_time: float):
-        """Process one frame; return the annotated frame and dashboard stats."""
-        results = self.model.predict(
-            frame,
-            conf=self.conf,
-            iou=self.iou,
-            imgsz=self.imgsz,
-            verbose=False,
-        )[0]
+    def _run_pose_and_dishes(self, frame, video_time: float):
+        if self._predict_lock is not None:
+            with self._predict_lock:
+                results: Any = list(
+                    self.model.predict(
+                        frame,
+                        conf=self.conf,
+                        iou=self.iou,
+                        imgsz=self.imgsz,
+                        device=self.device,
+                        half=self.half,
+                        verbose=False,
+                    )
+                )[0]
+        else:
+            results = list(
+                self.model.predict(
+                    frame,
+                    conf=self.conf,
+                    iou=self.iou,
+                    imgsz=self.imgsz,
+                    device=self.device,
+                    half=self.half,
+                    verbose=False,
+                )
+            )[0]
 
         detections = sv.Detections.from_ultralytics(results)
         keypoints = results.keypoints
@@ -315,10 +406,64 @@ class VideoProcessor:
         staff_counts, staff_assignments = self._assign_standing_to_tables(standing_detections)
 
         if self._should_check_dishes(video_time):
-            self._last_dishes_by_table = self.dish_detector.detect_dishes_by_table(
-                frame, self.zones
-            )
+            if self._predict_lock is not None:
+                with self._predict_lock:
+                    self._last_dishes_by_table = self.dish_detector.detect_dishes_by_table(
+                        frame, self.zones
+                    )
+            else:
+                self._last_dishes_by_table = self.dish_detector.detect_dishes_by_table(
+                    frame, self.zones
+                )
             self._last_dish_check_time = video_time
+
+        return (
+            detections,
+            seated_detections,
+            standing_detections,
+            raw_counts,
+            staff_counts,
+            staff_assignments,
+        )
+
+    def process_frame(self, frame, video_time: float):
+        """Process one frame; return the annotated frame and dashboard stats."""
+        if self.async_inference and self._inference_executor is not None:
+            if self._pending_inference is not None and self._pending_inference.done():
+                try:
+                    self._cached_inference = self._pending_inference.result()
+                except Exception:
+                    pass
+                finally:
+                    self._pending_inference = None
+
+            if self._cached_inference is None:
+                self._cached_inference = self._run_pose_and_dishes(frame, video_time)
+            elif self._pending_inference is None:
+                self._pending_inference = self._inference_executor.submit(
+                    self._run_pose_and_dishes,
+                    frame.copy(),
+                    video_time,
+                )
+        else:
+            should_infer = (
+                self._cached_inference is None
+                or (self._frame_counter % self.inference_stride) == 0
+            )
+            self._frame_counter += 1
+            if should_infer or self._cached_inference is None:
+                self._cached_inference = self._run_pose_and_dishes(frame, video_time)
+
+        cached = self._cached_inference
+        assert cached is not None
+        (
+            detections,
+            seated_detections,
+            standing_detections,
+            raw_counts,
+            staff_counts,
+            staff_assignments,
+        ) = cached
 
         # Privacy blur on all detected people; distinct visual markers for guests vs staff.
         annotated_frame = self.blur_annotator.annotate(scene=frame, detections=detections)
@@ -412,11 +557,12 @@ class VideoProcessor:
                 self._last_synced_counts[name] = count
                 self._last_synced_states[name] = snapshot.service_state
                 sync_table_state(
-                    session_id=settings.SESSION_ID,
+                    session_id=self.session_id,
                     table_id=name,
                     people_count=count,
                     is_occupied=(count > 0),
                     video_time=video_time,
+                    restaurant_id=self.restaurant_id,
                     service_state=snapshot.service_state,
                     service_events=snapshot.events,
                 )
@@ -434,6 +580,7 @@ class VideoProcessor:
                             if cleaning_completed
                             else None
                         ),
+                        session_id=self.session_id,
                     )
 
         if should_sync_all:

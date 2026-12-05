@@ -1,3 +1,4 @@
+using FoodVision.Api.Services;
 using FoodVision.Tables.Infrastructure.Postgres;
 using FoodVision.Tables.Application;
 using FoodVision.Orders.Infrastructure.Postgres;
@@ -15,6 +16,13 @@ builder.Services.AddTablesApplication();
 builder.Services.AddOrdersApplication();
 builder.Services.AddHandlers(typeof(FoodVision.Tables.Application.Features.GetTableZonesHandler).Assembly);
 builder.Services.AddHandlers(typeof(FoodVision.Orders.Application.Features.OpenOrderHandler).Assembly);
+builder.Services.AddSingleton<PlatformStateStore>();
+builder.Services.AddHttpClient<AnalyticsClient>(client =>
+{
+    var baseUrl = builder.Configuration["Analytics:BaseUrl"] ?? "http://localhost:5000";
+    client.BaseAddress = new Uri(baseUrl);
+    client.Timeout = Timeout.InfiniteTimeSpan;
+});
 builder.Services.AddControllers();
 builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .WithOrigins(builder.Configuration.GetSection("Cors:Origins").Get<string[]>() ?? ["http://localhost:5173", "http://localhost:8081"])
@@ -25,6 +33,7 @@ using (var scope = app.Services.CreateScope())
 {
     foreach (var migrator in scope.ServiceProvider.GetServices<IModuleDatabaseMigrator>())
         await migrator.MigrateAsync();
+    await scope.ServiceProvider.GetRequiredService<PlatformStateStore>().EnsureInitializedAsync();
 }
 app.UseWebSockets();
 app.UseCors();

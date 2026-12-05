@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import type { Venue } from "@/shared/api/contracts";
 import { Icon } from "@/shared/ui/Icon";
+import { useAppData } from "@/app/providers/DataProvider";
 import { PAGE_TITLES } from "@/app/router/routes";
 import { useRouter } from "@/app/router/RouterContext";
 
@@ -18,6 +19,7 @@ export function Topbar({
   onOpenPeriod,
 }: TopbarProps) {
   const { page, restaurant, period, url, go } = useRouter();
+  const { backendConnected } = useAppData();
 
   const periodBtnLabel =
     period === "today"
@@ -46,7 +48,9 @@ export function Topbar({
       </div>
 
       <div className="top-actions">
-        <span className="badge demo-label">Демо · реальные видео + мок API</span>
+        <span className="badge demo-label">
+          {backendConnected ? "Live · Backend + CV" : "Подключение к backend…"}
+        </span>
 
         <label className="venue-field">
           <Icon name="location" />

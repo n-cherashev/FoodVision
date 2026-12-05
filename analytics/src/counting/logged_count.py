@@ -44,11 +44,11 @@ class LoggedCount:
         self.increase_seconds = increase_seconds
         self.decrease_seconds = decrease_seconds
         self.empty_seconds = empty_seconds
-        self.history = deque(maxlen=history_size)
+        self.history: deque[int] = deque(maxlen=history_size)
         self.stable = 0
-        self._candidate = None
-        self._candidate_since = None
-        self._empty_since = None
+        self._candidate: int | None = None
+        self._candidate_since: float | None = None
+        self._empty_since: float | None = None
 
     def update(self, raw: int, now: float) -> int:
         """Log one raw reading at video time ``now`` and return the stabilized count."""
@@ -79,7 +79,7 @@ class LoggedCount:
             self._clear_candidate()
             return self.stable
 
-        if self._candidate != candidate:
+        if self._candidate != candidate or self._candidate_since is None:
             # New majority winner: start its full confirmation window.
             self._candidate = candidate
             self._candidate_since = now
@@ -106,7 +106,7 @@ class LoggedCount:
         not among the tied values, the lowest tied value is chosen so the
         result is always deterministic.
         """
-        frequencies = {}
+        frequencies: dict[int, int] = {}
         for value in self.history:
             frequencies[value] = frequencies.get(value, 0) + 1
         top = max(frequencies.values())

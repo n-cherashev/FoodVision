@@ -37,7 +37,14 @@ class OccupancyService:
     maximum, end) -- never on ordinary frames.
     """
 
-    def __init__(self, table_names: list[str]):
+    def __init__(
+        self,
+        table_names: list[str],
+        session_id: str | None = None,
+        restaurant_id: str = "default",
+    ):
+        self.session_id = session_id
+        self.restaurant_id = restaurant_id
         self._start: dict[str, float | None] = {name: None for name in table_names}
         self._max_people: dict[str, int] = {name: 0 for name in table_names}
 
@@ -48,7 +55,7 @@ class OccupancyService:
         (history is preserved, ``ended_at`` is never earlier than
         ``started_at``), so only this run's sessions can be active.
         """
-        close_leftover_sessions()
+        close_leftover_sessions(session_id=self.session_id)
         for name in self._start:
             self._start[name] = None
             self._max_people[name] = 0
@@ -66,14 +73,20 @@ class OccupancyService:
             if start is None:
                 start = self._start[name] = video_time
                 self._max_people[name] = count
-                start_session(name, video_time, count)
+                start_session(
+                    name,
+                    video_time,
+                    count,
+                    session_id=self.session_id,
+                    restaurant_id=self.restaurant_id,
+                )
             elif count > self._max_people[name]:
                 self._max_people[name] = count
-                update_session_max(name, count)
+                update_session_max(name, count, session_id=self.session_id)
             return video_time - start
 
         if start is not None:
-            close_session(name, video_time)
+            close_session(name, video_time, session_id=self.session_id)
         self._start[name] = None
         self._max_people[name] = 0
         return None
@@ -85,5 +98,5 @@ class OccupancyService:
         people still seated at the end of the video are closed there and
         never left open (the repository clamps end times to start times).
         """
-        close_all_sessions(last_video_time)
+        close_all_sessions(last_video_time, session_id=self.session_id)
         self.begin_run()

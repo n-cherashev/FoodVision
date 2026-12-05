@@ -3,6 +3,7 @@ import type { VideoScenario } from "@/shared/api/contracts";
 import { formatVideoSeconds } from "@/shared/lib/format";
 import { getVenueName } from "@/shared/mocks/directory";
 import { useVideoTimeline } from "@/features/video-sync/useVideoTimeline";
+import { useAppData } from "@/app/providers/DataProvider";
 
 interface CameraVideoPanelProps {
   scenario: VideoScenario;
@@ -19,6 +20,8 @@ export function CameraVideoPanel({
   focusSeconds,
   compact = false,
 }: CameraVideoPanelProps) {
+  const { openZoneEditor, startObservation, stopObservation } = useAppData();
+
   const {
     videoRef,
     videoMode,
@@ -38,7 +41,10 @@ export function CameraVideoPanel({
     }
   }, [focusSeconds, seekTo]);
 
-  const activeSrc = videoMode === "source" ? scenario.sourceUrl : scenario.processedUrl;
+  const cameraStatus = scenario.cameraStatus ?? "idle";
+  const zonesCount = scenario.zonesCount ?? 0;
+  const isRunning = cameraStatus === "running";
+  const showLiveStream = videoMode === "processed" && isRunning && Boolean(scenario.streamUrl);
 
   return (
     <div className={`video-widget ${compact ? "is-compact" : ""}`}>
@@ -59,46 +65,119 @@ export function CameraVideoPanel({
             AI-разметка
           </button>
         </div>
-        <div className="row">
+
+        <div className="row wrap">
           <span className="video-time-pill num">
             {formatVideoSeconds(currentTime)} / {formatVideoSeconds(scenario.durationSeconds)}
           </span>
           <button
             type="button"
             className="btn ghost small-btn"
-            onClick={() => seekTo(0, true)}
+            onClick={() => openZoneEditor(scenario.venueId, scenario.cameraId)}
           >
-            С начала
+            Зоны ({zonesCount})
           </button>
+          {isRunning ? (
+            <button
+              type="button"
+              className="btn ghost small-btn"
+              onClick={() => void stopObservation(scenario.venueId, scenario.cameraId)}
+            >
+              Стоп
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn small-btn"
+              onClick={() => {
+                if (zonesCount === 0) {
+                  openZoneEditor(scenario.venueId, scenario.cameraId);
+                } else {
+                  void startObservation(scenario.venueId, scenario.cameraId);
+                }
+              }}
+            >
+              {zonesCount === 0 ? "Настроить зоны" : "Запустить"}
+            </button>
+          )}
         </div>
       </div>
 
       <div className="video-player-box">
-        <video
-          ref={videoRef}
-          src={activeSrc}
-          poster={scenario.posterUrl}
-          controls
-          playsInline
-          preload="metadata"
-          aria-label={
-            videoMode === "source"
-              ? `${scenario.title} — оригинал`
-              : `${scenario.title} — видео с AI-разметкой`
-          }
-          onLoadedMetadata={(e) => handleLoadedMetadata(e.currentTarget)}
-          onTimeUpdate={(e) => handleTimeSync(e.currentTarget.currentTime)}
-          onSeeked={(e) => handleTimeSync(e.currentTarget.currentTime)}
-        />
-        {videoMode === "processed" ? (
-          <span className="video-mode-badge">AI · ОБРАБОТАНО</span>
-        ) : null}
+        {videoMode === "source" ? (
+          <video
+            ref={videoRef}
+            src={scenario.sourceUrl}
+            poster={scenario.posterUrl}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={`${scenario.title} — оригинал`}
+            onLoadedMetadata={(e) => handleLoadedMetadata(e.currentTarget)}
+            onTimeUpdate={(e) => handleTimeSync(e.currentTarget.currentTime)}
+            onSeeked={(e) => handleTimeSync(e.currentTarget.currentTime)}
+          />
+        ) : showLiveStream ? (
+          <>
+            <img
+              className="live-stream-img"
+              src={scenario.streamUrl}
+              alt={`${scenario.title} — живой поток AI-аналитики`}
+            />
+            <span className="video-mode-badge">LIVE · AI-ПОТОК</span>
+          </>
+        ) : (
+          <div className="video-status-overlay">
+            <img
+              className="live-stream-poster"
+              src={scenario.posterUrl}
+              alt={scenario.title}
+            />
+            <div className="video-status-card">
+              <strong>
+                {cameraStatus === "starting"
+                  ? "Запуск пайплайна аналитики…"
+                  : zonesCount === 0
+                    ? "Зоны столов ещё не заданы"
+                    : "Наблюдение не запущено"}
+              </strong>
+              <p className="muted small">
+                {scenario.cameraError
+                  ? scenario.cameraError
+                  : zonesCount === 0
+                    ? "Разметьте столы на кадре камеры и сохраните их в БД."
+                    : `Размечено зон: ${zonesCount}. Нажмите «Запустить наблюдение», чтобы начать поток CV.`}
+              </p>
+              <div className="row">
+                <button
+                  type="button"
+                  className="btn ghost small-btn"
+                  onClick={() => openZoneEditor(scenario.venueId, scenario.cameraId)}
+                >
+                  Настроить зоны
+                </button>
+                {zonesCount > 0 ? (
+                  <button
+                    type="button"
+                    className="btn small-btn"
+                    onClick={() => void startObservation(scenario.venueId, scenario.cameraId)}
+                  >
+                    Запустить наблюдение
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="video-caption">
         <strong>Основной зал · CAM 01</strong>
         <span>
-          {getVenueName(scenario.venueId)} · метрики синхронизированы с видео
+          {getVenueName(scenario.venueId)} ·{" "}
+          {isRunning
+            ? "данные поступают с backend в реальном времени"
+            : "моковый коннектор камеры готов"}
         </span>
       </div>
     </div>

@@ -12,6 +12,7 @@ import { PersonDrawer } from "@/widgets/drawers/PersonDrawer";
 import { EventDrawer } from "@/widgets/drawers/EventDrawer";
 import { PeriodDialog } from "@/widgets/drawers/PeriodDialog";
 import { AssistantDrawer } from "@/widgets/drawers/AssistantDrawer";
+import { ZoneEditorDialog } from "@/features/zone-editor/ZoneEditorDialog";
 
 export function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -37,6 +38,8 @@ export function AppLayout() {
     closeModal,
     toastMessage,
     showToast,
+    backendError,
+    refreshPlatform,
   } = useAppData();
 
   if (!user) {
@@ -83,6 +86,11 @@ export function AppLayout() {
       />
 
       <main className="main" id="main">
+        {backendError ? (
+          <div className="backend-banner">
+            <strong>Подключение к backend:</strong> {backendError}
+          </div>
+        ) : null}
         <Outlet />
       </main>
 
@@ -155,6 +163,27 @@ export function AppLayout() {
         onNavigate={(targetPage, patch) => go(targetPage, patch, false)}
         onClose={closeModal}
       />
+
+      {activeModal?.type === "zones" ? (
+        <ZoneEditorDialog
+          open
+          venueId={activeModal.venue}
+          cameraId={activeModal.cameraId}
+          venueName={
+            venues.find((v) => v.id === activeModal.venue)?.name ?? activeModal.venue
+          }
+          videoFilename={
+            scenariosByVenue[activeModal.venue].subtitle.split(" · ")[0] ||
+            "camera.mp4"
+          }
+          durationSeconds={scenariosByVenue[activeModal.venue].durationSeconds}
+          onClose={closeModal}
+          onSavedAndUpdated={async (msg) => {
+            await refreshPlatform();
+            showToast(msg);
+          }}
+        />
+      ) : null}
 
       <Toast message={toastMessage} />
     </>

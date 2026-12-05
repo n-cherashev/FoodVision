@@ -20,6 +20,8 @@ export function HomePage() {
     reviews,
     staff,
     rules,
+    backendConnected,
+    cameras,
     openEventModal,
     saveReport,
   } = useAppData();
@@ -29,8 +31,20 @@ export function HomePage() {
   const ready = allTables.length - occupied - dirty;
   const guests = allTables.reduce((s, t) => s + t.guests, 0);
   const totalCap = Math.max(1, allTables.reduce((s, t) => s + t.capacity, 0));
-  const occPct = Math.round((guests / totalCap) * 100);
+  const occPct = allTables.length > 0 ? Math.round((guests / totalCap) * 100) : 0;
   const scopeCount = getScopeVenueIds(restaurant).length;
+  const approachSamples = allTables
+    .map((t) => t.approachMinutes)
+    .filter((v): v is number => v !== null);
+  const avgApproachLabel =
+    approachSamples.length > 0
+      ? String(
+          Math.round(
+            (approachSamples.reduce((a, b) => a + b, 0) / approachSamples.length) * 10
+          ) / 10
+        ).replace(".", ",")
+      : "—";
+  const runningCameras = cameras.filter((c) => c.status === "running").length;
 
   const attentionEvents = allEvents
     .filter((e) => !["closed", "false"].includes(getEventReviewStatus(e.id, reviews)))
@@ -77,7 +91,9 @@ export function HomePage() {
         extra={
           <span className="snapshot">
             <Icon name="clock" />
-            Срез 15:20
+            {backendConnected
+              ? `Backend · камер активно: ${runningCameras}/${cameras.length}`
+              : "Подключение к backend…"}
           </span>
         }
         onExport={handleExport}
@@ -117,7 +133,8 @@ export function HomePage() {
             <span className="module-name">Обслуживание гостей</span>
           </div>
           <div className="big-value">
-            2,4<span>мин до официанта</span>
+            {avgApproachLabel}
+            <span>мин до официанта</span>
           </div>
           <p className="module-description">Среднее время первого подхода</p>
           <div className="card-mini">
@@ -211,7 +228,7 @@ export function HomePage() {
               <div className="occupancy-number">
                 {guests} <span>в зале по видео</span>
               </div>
-              <Badge>Срез 15:20</Badge>
+              <Badge>{runningCameras > 0 ? "Live с backend" : "Ожидание запуска"}</Badge>
             </div>
             <div className="progress">
               <span style={{ width: `${Math.min(100, occPct)}%` }} />

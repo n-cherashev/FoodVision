@@ -14,7 +14,12 @@ public enum TableEventType
     OccupancyChanged,
     CleaningRequired,
     CleaningConfirmed,
-    FreshnessChanged
+    FreshnessChanged,
+    ServiceStarted,
+    StaffApproached,
+    SlaOverdue,
+    CleaningStarted,
+    CleaningCompleted
 }
 
 public enum TableEventSource

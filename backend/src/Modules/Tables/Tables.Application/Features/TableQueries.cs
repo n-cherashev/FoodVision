@@ -47,3 +47,17 @@ public sealed class GetSessionTablesHandler(ITableSessionRepository repository)
         return Result.Success<IReadOnlyList<TableSessionStateDto>, string>(tables.Select(t => t.ToDto()).ToList());
     }
 }
+
+public sealed record GetSessionEventsQuery(string SessionId) : ICommand;
+
+public sealed class GetSessionEventsHandler(ITableSessionRepository repository)
+    : ICommandHandler<IReadOnlyList<TableEventDto>, GetSessionEventsQuery>
+{
+    public async Task<Result<IReadOnlyList<TableEventDto>, string>> Handle(
+        GetSessionEventsQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var events = await repository.GetSessionEvents(query.SessionId, cancellationToken);
+        return Result.Success<IReadOnlyList<TableEventDto>, string>(events.Select(e => e.ToDto()).ToList());
+    }
+}

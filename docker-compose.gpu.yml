@@ -1,0 +1,11 @@
+services:
+  analytics:
+    environment:
+      DEVICE: cuda:0
+      HALF: "true"
+      MODEL_PATH: /app/models/yolo11x-pose.pt
+      IMGSZ: "960"
+      INFERENCE_STRIDE: "1"
+      ASYNC_INFERENCE: "false"
+      STREAM_FPS: "0"
+    gpus: all

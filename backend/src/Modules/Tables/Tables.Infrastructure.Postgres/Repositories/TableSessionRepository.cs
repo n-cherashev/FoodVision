@@ -50,6 +50,18 @@ public sealed class TableSessionRepository(TablesDbContext dbContext) : ITableSe
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<TableEvent>> GetSessionEvents(
+        string sessionId,
+        CancellationToken cancellationToken = default)
+    {
+        return await dbContext.TableEvents
+            .Where(e => e.SessionId == sessionId)
+            .OrderByDescending(e => e.Timestamp)
+            .ThenByDescending(e => e.VideoPositionSeconds ?? 0)
+            .Take(200)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<Result<TableSessionState, string>> Save(
         TableSessionState state,
         CancellationToken cancellationToken = default)

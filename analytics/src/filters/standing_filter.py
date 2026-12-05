@@ -6,6 +6,8 @@ only seated (or unclassifiable) people remain for table-occupancy counting.
 The caller keeps drawing the original, unfiltered detections.
 """
 
+from typing import Any, cast
+
 import numpy as np
 import supervision as sv
 
@@ -54,8 +56,8 @@ class StandingFilter:
     def filter(
         self,
         detections: sv.Detections,
-        keypoints_xy: np.ndarray | None,
-        keypoint_conf: np.ndarray | None = None,
+        keypoints_xy: Any = None,
+        keypoint_conf: Any = None,
     ) -> sv.Detections:
         """Return only the detections classified as seated.
 
@@ -65,17 +67,17 @@ class StandingFilter:
         treated as unclassified.
         """
         keep, _ = self._classify_masks(detections, keypoints_xy, keypoint_conf)
-        return detections[keep]
+        return cast(sv.Detections, detections[keep])
 
     def filter_both(
         self,
         detections: sv.Detections,
-        keypoints_xy: np.ndarray | None,
-        keypoint_conf: np.ndarray | None = None,
+        keypoints_xy: Any = None,
+        keypoint_conf: Any = None,
     ) -> tuple[sv.Detections, sv.Detections]:
         """Return (seated_detections, standing_detections)."""
         keep, standing = self._classify_masks(detections, keypoints_xy, keypoint_conf)
-        return detections[keep], detections[standing]
+        return cast(sv.Detections, detections[keep]), cast(sv.Detections, detections[standing])
 
     def _classify_masks(
         self,

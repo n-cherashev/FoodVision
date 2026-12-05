@@ -25,7 +25,9 @@ services:
     environment:
       ASPNETCORE_URLS: http://+:8080
       ConnectionStrings__FoodVision: Host=postgres;Port=5432;Database=foodvision;Username=postgres;Password=postgres
+      Analytics__BaseUrl: http://analytics:5000
       Cors__Origins__0: http://localhost:8081
+      Cors__Origins__1: http://localhost:5173
     depends_on:
       postgres:
         condition: service_healthy
@@ -36,27 +38,28 @@ services:
       context: ./analytics
       dockerfile: Dockerfile
     ports:
-      - "5000:5000"
+      - "${ANALYTICS_PORT:-5001}:5000"
     environment:
-      VIDEO_PATH: /app/videos/Cafe_1_Cam1_Session1_20clips_web.mp4
+      VIDEO_PATH: /app/demo/cctv_restaurant_demo.mp4
+      DEMO_VIDEOS_DIR: /app/demo
       MODEL_PATH: /app/models/yolo11x-pose.pt
       TABLE_MODEL_PATH: /app/models/yolo11x.onnx
-      IMGSZ: "960"
       CONF: "0.25"
       COUNT_INCREASE_DELAY: "1.0"
       SHOW_DASHBOARD: "true"
       DASHBOARD_WIDTH: "240"
+      AUTO_START_CAMERAS: "false"
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/foodvision
     volumes:
       - ./models:/app/models:ro
       - ./videos:/app/videos
+      - ./frontend/public/demo:/app/demo:ro
       - ./analytics/config:/app/config:ro
       - ./analytics/src:/app/src
       - foodvision_analytics_data:/app/data
     depends_on:
       postgres:
         condition: service_healthy
-    gpus: all
     restart: unless-stopped
 
   frontend:

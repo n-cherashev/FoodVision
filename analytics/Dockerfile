@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1
 
-FROM ghcr.io/astral-sh/uv:python3.12-bookworm-slim
+FROM python:3.12-slim-bookworm
 
 # System libraries required by opencv-python (no GUI is used at runtime).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && pip install --no-cache-dir uv
 
 WORKDIR /app
 
@@ -19,16 +20,23 @@ COPY src ./src
 COPY config ./config
 COPY frontend ./frontend
 
-# Runtime mounts: models/, videos/ (input + output), and data/ (SQLite).
-RUN mkdir -p data videos/output models
+# Run static type checking during image build.
+RUN uv run --no-sync mypy src
+
+# Runtime mounts: models/, videos/ (input + output), demo/ (default connector clips), and data/ (SQLite).
+RUN mkdir -p data videos/output models demo
 VOLUME ["/app/data", "/app/models", "/app/videos", "/app/config"]
 
 EXPOSE 5000
 
 # Runtime configuration comes from environment variables; .env is never
 # copied into the image. Override these at `docker run` as needed.
-ENV VIDEO_PATH=/app/videos/Cctv-Resturant-Demo.mp4 \
-    MODEL_PATH=/app/models/yolo11s-pose.pt \
+ENV VIDEO_PATH=/app/demo/cctv_restaurant_demo.mp4 \
+    DEMO_VIDEOS_DIR=/app/demo \
+    MODEL_PATH=/app/models/yolo11x-pose.pt \
+    TABLE_MODEL_PATH=/app/models/yolo11x.onnx \
+    DEVICE=auto \
+    AUTO_START_CAMERAS=false \
     SHOW_DASHBOARD=true \
     DASHBOARD_WIDTH=240
 

@@ -5,6 +5,7 @@ import logging
 import os
 import sqlite3
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -24,10 +25,10 @@ def get_db_url() -> str | None:
 
 
 class DbCursorContext:
-    def __init__(self, conn, is_pg: bool):
+    def __init__(self, conn: Any, is_pg: bool):
         self.conn = conn
         self.is_pg = is_pg
-        self.cursor = None
+        self.cursor: Any = None
 
     def __enter__(self):
         self.cursor = self.conn.cursor()
@@ -51,6 +52,7 @@ class DbCursorContext:
                 pass
 
     def execute(self, query: str, params=()):
+        assert self.cursor is not None
         if not self.is_pg:
             # Convert %s to ? for SQLite
             query = query.replace("%s", "?")
@@ -60,9 +62,11 @@ class DbCursorContext:
         return self.cursor.execute(query, params)
 
     def fetchall(self):
+        assert self.cursor is not None
         return self.cursor.fetchall()
 
     def fetchone(self):
+        assert self.cursor is not None
         return self.cursor.fetchone()
 
 
@@ -71,15 +75,15 @@ def get_connection():
     url = get_db_url()
     if HAS_PSYCOPG and url and ("postgres" in url):
         try:
-            conn = psycopg.connect(url, autocommit=False)
-            return DbCursorContext(conn, is_pg=True)
+            pg_conn = psycopg.connect(url, autocommit=False)
+            return DbCursorContext(pg_conn, is_pg=True)
         except Exception as e:
             logger.warning("Could not connect to PostgreSQL (%s), using SQLite.", e)
 
     SQLITE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(SQLITE_PATH)
-    conn.execute("PRAGMA foreign_keys = ON")
-    return DbCursorContext(conn, is_pg=False)
+    sqlite_conn = sqlite3.connect(SQLITE_PATH)
+    sqlite_conn.execute("PRAGMA foreign_keys = ON")
+    return DbCursorContext(sqlite_conn, is_pg=False)
 
 
 def init_database() -> None:
@@ -115,6 +119,8 @@ def init_database() -> None:
                 ("staff_visits_count", "INTEGER NOT NULL DEFAULT 0"),
                 ("sla_violated", "INTEGER NOT NULL DEFAULT 0"),
                 ("cleaning_duration_seconds", "REAL"),
+                ("restaurant_id", "TEXT NOT NULL DEFAULT 'default'"),
+                ("session_id", "TEXT NOT NULL DEFAULT 'live-stream'"),
             ):
                 if col_name not in existing_cols:
                     db.execute(f"ALTER TABLE occupancy_sessions ADD COLUMN {col_name} {col_def}")
@@ -152,5 +158,7 @@ def init_database() -> None:
                 "staff_visits_count INTEGER NOT NULL DEFAULT 0",
                 "sla_violated BOOLEAN NOT NULL DEFAULT FALSE",
                 "cleaning_duration_seconds REAL",
+                "restaurant_id VARCHAR(100) NOT NULL DEFAULT 'default'",
+                "session_id VARCHAR(100) NOT NULL DEFAULT 'live-stream'",
             ):
                 db.execute(f"ALTER TABLE tables.occupancy_sessions ADD COLUMN IF NOT EXISTS {col_def}")
