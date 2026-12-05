@@ -19,7 +19,11 @@ public enum TableEventType
     StaffApproached,
     SlaOverdue,
     CleaningStarted,
-    CleaningCompleted
+    CleaningCompleted,
+    PostUnattended,
+    BreakExceeded,
+    PhoneUsageDetected,
+    CameraQualityAlert
 }
 
 public enum TableEventSource

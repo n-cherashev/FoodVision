@@ -56,6 +56,7 @@ services:
       DASHBOARD_WIDTH: "240"
       AUTO_START_CAMERAS: "false"
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/foodvision
+      BACKEND_BASE_URL: http://backend:8080
     volumes:
       - ./models:/app/models:ro
       - ./videos:/app/videos

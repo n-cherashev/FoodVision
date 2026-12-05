@@ -9,7 +9,12 @@ namespace FoodVision.Api.Presentation;
 
 [ApiController]
 [Route("api/tables")]
-public sealed class TablesController(IDispatcher dispatcher, AnalyticsClient analyticsClient) : ControllerBase
+public sealed class TablesController(
+    IDispatcher dispatcher,
+    AnalyticsClient analyticsClient,
+    RealtimeEventsHub eventsHub,
+    NotificationService notificationService,
+    PlatformStateStore stateStore) : ControllerBase
 {
     [HttpGet("{sessionId}")]
     public async Task<IActionResult> GetSessionTables(string sessionId, CancellationToken cancellationToken)
@@ -61,19 +66,37 @@ public sealed class TablesController(IDispatcher dispatcher, AnalyticsClient ana
     [HttpPost("observation")]
     public async Task<IActionResult> ApplyObservation([FromBody] ApplyObservationRequest request, CancellationToken cancellationToken)
     {
+        var serviceEvents = request.ServiceEvents?
+            .Select(e => new VideoObservationEvent(e.EventType, e.VideoPositionSeconds, e.Description, e.ClipUrl))
+            .ToList();
+
         var command = new ApplyVideoObservationCommand(
             request.SessionId,
             request.TableId,
-            request.IsOccupied,
+            request.HasPeople ?? (request.OccupantsCount > 0),
             request.OccupantsCount,
             request.HasItemsOnTable,
             request.Freshness,
             request.VideoPositionSeconds,
             request.Timestamp ?? DateTimeOffset.UtcNow,
-            request.RestaurantId ?? "default");
+            ActionId: request.ActionId,
+            RestaurantId: request.RestaurantId ?? "default",
+            ServiceState: request.ServiceState,
+            ServiceEvents: serviceEvents);
 
         var result = await dispatcher.Send<TableSessionStateDto, ApplyVideoObservationCommand>(command, cancellationToken);
         if (result.IsFailure) return BadRequest(new { error = result.Error });
+
+        await eventsHub.BroadcastAsync(new
+        {
+            type = "observation",
+            sessionId = request.SessionId,
+            tableId = request.TableId,
+            table = result.Value,
+            events = request.ServiceEvents ?? [],
+        }, cancellationToken);
+
+        await notificationService.NotifyOnObservationAsync(result.Value, request.ServiceEvents, cancellationToken);
         return Ok(result.Value);
     }
 
@@ -91,7 +114,18 @@ public sealed class TablesController(IDispatcher dispatcher, AnalyticsClient ana
         if (result.IsFailure) return BadRequest(new { error = result.Error });
         if (restaurantId != "default")
         {
-            await analyticsClient.ReloadCameraZonesAsync(restaurantId, "hall-01", cancellationToken);
+            var cams = await stateStore.GetCamerasAsync(restaurantId, cancellationToken);
+            if (cams.Count == 0)
+            {
+                await analyticsClient.ReloadCameraZonesAsync(restaurantId, "hall-01", cancellationToken);
+            }
+            else
+            {
+                foreach (var cam in cams)
+                {
+                    await analyticsClient.ReloadCameraZonesAsync(restaurantId, cam.CameraId, cancellationToken);
+                }
+            }
         }
         return Ok(result.Value);
     }
@@ -103,6 +137,12 @@ public sealed record ConfirmCleaningRequest(
     double VideoPositionSeconds = 0,
     DateTimeOffset? Timestamp = null);
 
+public sealed record ObservationEventRequest(
+    string EventType,
+    double VideoPositionSeconds = 0,
+    string Description = "",
+    string? ClipUrl = null);
+
 public sealed record ApplyObservationRequest(
     string SessionId,
     string TableId,
@@ -112,4 +152,8 @@ public sealed record ApplyObservationRequest(
     DataFreshness Freshness = DataFreshness.Fresh,
     double VideoPositionSeconds = 0,
     DateTimeOffset? Timestamp = null,
-    string? RestaurantId = null);
+    string? RestaurantId = null,
+    bool? HasPeople = null,
+    string? ActionId = null,
+    string? ServiceState = null,
+    IReadOnlyList<ObservationEventRequest>? ServiceEvents = null);

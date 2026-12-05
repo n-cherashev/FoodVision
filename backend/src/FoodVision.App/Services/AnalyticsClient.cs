@@ -29,6 +29,25 @@ public sealed class AnalyticsClient(HttpClient httpClient, ILogger<AnalyticsClie
         return ((int)res.StatusCode, body);
     }
 
+    public async Task<(int StatusCode, string Body)> ForwardJsonAsync(
+        HttpMethod method,
+        string path,
+        object? payload,
+        CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(method, path);
+        if (payload is not null)
+        {
+            req.Content = new StringContent(
+                JsonSerializer.Serialize(payload),
+                System.Text.Encoding.UTF8,
+                "application/json");
+        }
+        using var res = await httpClient.SendAsync(req, ct);
+        var body = await res.Content.ReadAsStringAsync(ct);
+        return ((int)res.StatusCode, body);
+    }
+
     public async Task ReloadCameraZonesAsync(string venueId, string cameraId, CancellationToken ct)
     {
         try

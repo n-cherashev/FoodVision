@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { TablePointDto, TableZoneDto, VenueId } from "@/shared/api/contracts";
+import type { TablePointDto, TableZoneDto, VenueId, ZoneType } from "@/shared/api/contracts";
 import {
   autodetectCameraTables,
   fetchCameraFrame,
@@ -91,6 +91,13 @@ export function ZoneEditorDialog({
           setFrameUrl(frame.url);
           setFrameSize({ width: frame.width, height: frame.height });
           setFrameTime(frame.time);
+        } else {
+          const poster = `${import.meta.env.BASE_URL}demo/${
+            venueId === "pat" ? "waiter_table_lifecycle_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
+          }`;
+          setFrameUrl(poster);
+          setFrameSize({ width: 1280, height: 720 });
+          setFrameTime(0);
         }
       })
       .finally(() => {
@@ -182,9 +189,17 @@ export function ZoneEditorDialog({
     }
   }
 
-  function handleAddTable() {
-    const nextNum = zones.length + 1;
-    const name = `T-${String(nextNum).padStart(2, "0")}`;
+  function handleAddTable(zoneType: ZoneType = "table") {
+    const sameTypeCount = zones.filter((z) => (z.zoneType ?? "table") === zoneType).length + 1;
+    const prefix =
+      zoneType === "standing_hall"
+        ? "HALL"
+        : zoneType === "staff_post"
+          ? "POST"
+          : zoneType === "rest_zone"
+            ? "REST"
+            : "T";
+    const name = `${prefix}-${String(sameTypeCount).padStart(2, "0")}`;
     const cx = Math.round(frameSize.width * (0.28 + ((zones.length * 0.14) % 0.5)));
     const cy = Math.round(frameSize.height * (0.35 + ((zones.length * 0.12) % 0.35)));
     const dw = Math.round(frameSize.width * 0.08);
@@ -195,7 +210,10 @@ export function ZoneEditorDialog({
     const next: TableZoneDto = {
       id: `${venueId}:${name}`,
       name,
-      capacity: 4,
+      capacity: zoneType === "table" ? 4 : 0,
+      zoneType,
+      role: zoneType === "staff_post" ? "Кассир / Хостес" : zoneType === "rest_zone" ? "Персонал" : null,
+      cameraId,
       displayPolygon: [
         { x: cx - dw, y: cy - dh },
         { x: cx + dw, y: cy - dh },
@@ -287,8 +305,17 @@ export function ZoneEditorDialog({
             >
               {detecting ? "Поиск столов…" : "Автодетект столов"}
             </button>
-            <button type="button" className="btn ghost small-btn" onClick={handleAddTable}>
-              + Добавить стол
+            <button type="button" className="btn ghost small-btn" onClick={() => handleAddTable("table")}>
+              + Стол
+            </button>
+            <button type="button" className="btn ghost small-btn" onClick={() => handleAddTable("standing_hall")}>
+              + Вход / Бар
+            </button>
+            <button type="button" className="btn ghost small-btn" onClick={() => handleAddTable("staff_post")}>
+              + Пост персонала
+            </button>
+            <button type="button" className="btn ghost small-btn" onClick={() => handleAddTable("rest_zone")}>
+              + Зона отдыха
             </button>
             <div className="segmented" role="group" aria-label="Слой редактирования">
               <button
@@ -355,6 +382,17 @@ export function ZoneEditorDialog({
                 />
                 {zones.map((z, idx) => {
                   const isSelected = idx === selectedIndex;
+                  const zType = z.zoneType ?? "table";
+                  const zoneStroke =
+                    zType === "standing_hall"
+                      ? "#06b6d4"
+                      : zType === "staff_post"
+                        ? "#a855f7"
+                        : zType === "rest_zone"
+                          ? "#f97316"
+                          : isSelected
+                            ? "#ffd33d"
+                            : "#38bdf8";
                   const countPts = z.countingPolygon.map((p) => `${p.x},${p.y}`).join(" ");
                   const dispPts = z.displayPolygon.map((p) => `${p.x},${p.y}`).join(" ");
                   const activePts = z[editingLayer];
@@ -382,7 +420,7 @@ export function ZoneEditorDialog({
                       <polygon
                         points={countPts}
                         fill={isSelected ? "rgba(255, 211, 61, 0.22)" : "rgba(56, 189, 248, 0.14)"}
-                        stroke={isSelected ? "#ffd33d" : "#38bdf8"}
+                        stroke={zoneStroke}
                         strokeWidth={isSelected ? 3 : 2}
                         strokeDasharray="6 4"
                       />
@@ -402,7 +440,8 @@ export function ZoneEditorDialog({
                         fontWeight={700}
                         style={{ pointerEvents: "none", paintOrder: "stroke", stroke: "#111", strokeWidth: 4 }}
                       >
-                        {z.name} ({z.capacity})
+                        {z.name}
+                        {zType === "table" ? ` (${z.capacity})` : z.role ? ` · ${z.role}` : ""}
                       </text>
                       {isSelected
                         ? activePts.map((pt, pIdx) => (
@@ -459,7 +498,27 @@ export function ZoneEditorDialog({
             {selectedZone ? (
               <div className="zone-props">
                 <label className="field">
-                  Код стола
+                  Тип зоны
+                  <select
+                    className="control"
+                    value={selectedZone.zoneType ?? "table"}
+                    onChange={(e) => {
+                      const nextType = e.target.value as ZoneType;
+                      setZones((prev) =>
+                        prev.map((z, idx) =>
+                          idx === selectedIndex ? { ...z, zoneType: nextType } : z
+                        )
+                      );
+                    }}
+                  >
+                    <option value="table">Стол зала</option>
+                    <option value="standing_hall">Вход / очередь / бар (стоящие гости)</option>
+                    <option value="staff_post">Рабочий пост персонала</option>
+                    <option value="rest_zone">Зона отдыха / перерыва</option>
+                  </select>
+                </label>
+                <label className="field">
+                  Код зоны / стола
                   <input
                     className="control"
                     value={selectedZone.name}
@@ -475,24 +534,44 @@ export function ZoneEditorDialog({
                     }}
                   />
                 </label>
-                <label className="field">
-                  Посадочных мест
-                  <input
-                    className="control"
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={selectedZone.capacity}
-                    onChange={(e) => {
-                      const cap = Math.max(1, Number.parseInt(e.target.value, 10) || 4);
-                      setZones((prev) =>
-                        prev.map((z, idx) =>
-                          idx === selectedIndex ? { ...z, capacity: cap } : z
-                        )
-                      );
-                    }}
-                  />
-                </label>
+                {(selectedZone.zoneType ?? "table") === "staff_post" ||
+                (selectedZone.zoneType ?? "table") === "rest_zone" ? (
+                  <label className="field">
+                    Роль (обезличенно)
+                    <input
+                      className="control"
+                      placeholder="Кассир / Бармен / Хостес"
+                      value={selectedZone.role ?? ""}
+                      onChange={(e) => {
+                        const nextRole = e.target.value;
+                        setZones((prev) =>
+                          prev.map((z, idx) =>
+                            idx === selectedIndex ? { ...z, role: nextRole } : z
+                          )
+                        );
+                      }}
+                    />
+                  </label>
+                ) : (
+                  <label className="field">
+                    Посадочных мест
+                    <input
+                      className="control"
+                      type="number"
+                      min={0}
+                      max={30}
+                      value={selectedZone.capacity}
+                      onChange={(e) => {
+                        const cap = Math.max(0, Number.parseInt(e.target.value, 10) || 0);
+                        setZones((prev) =>
+                          prev.map((z, idx) =>
+                            idx === selectedIndex ? { ...z, capacity: cap } : z
+                          )
+                        );
+                      }}
+                    />
+                  </label>
+                )}
                 <button
                   type="button"
                   className="btn ghost small-btn"

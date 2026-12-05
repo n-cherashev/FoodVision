@@ -13,6 +13,7 @@ interface SidebarProps {
   venuesCount: number;
   backendConnected: boolean;
   newEventsCount: number;
+  criticalAlertsCount?: number;
 }
 
 export function Sidebar({
@@ -24,6 +25,7 @@ export function Sidebar({
   venuesCount,
   backendConnected,
   newEventsCount,
+  criticalAlertsCount = 0,
 }: SidebarProps) {
   const { page, url } = useRouter();
 
@@ -63,6 +65,10 @@ export function Sidebar({
               {mod.name}
             </Link>
           ))}
+          <Link className={navLinkClass("staff")} to={url("staff")} onClick={onClose}>
+            <Icon name="shield" />
+            Работа персонала
+          </Link>
         </nav>
 
         <div className="nav-divider" />
@@ -71,7 +77,9 @@ export function Sidebar({
           <Link className={navLinkClass("events")} to={url("events")} onClick={onClose}>
             <Icon name="bell" />
             События
-            <span className="count">{newEventsCount}</span>
+            <span className={`count ${criticalAlertsCount > 0 ? "is-critical" : ""}`}>
+              {criticalAlertsCount > 0 ? `${criticalAlertsCount} !` : newEventsCount}
+            </span>
           </Link>
           <Link className={navLinkClass("reports")} to={url("reports")} onClick={onClose}>
             <Icon name="file" />

@@ -131,11 +131,25 @@ def init_database() -> None:
                 name TEXT NOT NULL,
                 capacity INTEGER NOT NULL DEFAULT 4,
                 geometry TEXT NOT NULL,
+                zone_type TEXT NOT NULL DEFAULT 'table',
+                role TEXT,
+                camera_id TEXT,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
             """)
+            zone_cols = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(table_zones)").fetchall()
+            }
+            for col_name, col_def in (
+                ("zone_type", "TEXT NOT NULL DEFAULT 'table'"),
+                ("role", "TEXT"),
+                ("camera_id", "TEXT"),
+            ):
+                if col_name not in zone_cols:
+                    db.execute(f"ALTER TABLE table_zones ADD COLUMN {col_name} {col_def}")
             db.execute("""
             CREATE TABLE IF NOT EXISTS occupancy_snapshots (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,9 +158,38 @@ def init_database() -> None:
                 recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 video_position_seconds REAL NOT NULL DEFAULT 0,
                 seated_guests INTEGER NOT NULL DEFAULT 0,
+                standing_guests INTEGER NOT NULL DEFAULT 0,
+                total_guests INTEGER NOT NULL DEFAULT 0,
                 occupied_tables INTEGER NOT NULL DEFAULT 0,
                 total_tables INTEGER NOT NULL DEFAULT 0,
                 total_capacity INTEGER NOT NULL DEFAULT 0
+            );
+            """)
+            snap_cols = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(occupancy_snapshots)").fetchall()
+            }
+            for col_name, col_def in (
+                ("standing_guests", "INTEGER NOT NULL DEFAULT 0"),
+                ("total_guests", "INTEGER NOT NULL DEFAULT 0"),
+            ):
+                if col_name not in snap_cols:
+                    db.execute(f"ALTER TABLE occupancy_snapshots ADD COLUMN {col_name} {col_def}")
+            db.execute("""
+            CREATE TABLE IF NOT EXISTS cameras (
+                id TEXT PRIMARY KEY,
+                venue_id TEXT NOT NULL,
+                camera_id TEXT NOT NULL,
+                code TEXT NOT NULL,
+                name TEXT NOT NULL,
+                venue_name TEXT NOT NULL DEFAULT '',
+                source_type TEXT NOT NULL DEFAULT 'mp4',
+                stream_url TEXT NOT NULL DEFAULT '',
+                video_filename TEXT NOT NULL DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (venue_id, camera_id)
             );
             """)
         else:
@@ -183,12 +226,51 @@ def init_database() -> None:
                 recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 video_position_seconds REAL NOT NULL DEFAULT 0,
                 seated_guests INT NOT NULL DEFAULT 0,
+                standing_guests INT NOT NULL DEFAULT 0,
+                total_guests INT NOT NULL DEFAULT 0,
                 occupied_tables INT NOT NULL DEFAULT 0,
                 total_tables INT NOT NULL DEFAULT 0,
                 total_capacity INT NOT NULL DEFAULT 0
             );
             """)
+            for col_def in ("standing_guests INT NOT NULL DEFAULT 0", "total_guests INT NOT NULL DEFAULT 0"):
+                db.execute(f"ALTER TABLE tables.occupancy_snapshots ADD COLUMN IF NOT EXISTS {col_def}")
+            db.execute("""
+            CREATE TABLE IF NOT EXISTS tables.cameras (
+                id VARCHAR(150) PRIMARY KEY,
+                venue_id VARCHAR(100) NOT NULL,
+                camera_id VARCHAR(100) NOT NULL,
+                code VARCHAR(50) NOT NULL,
+                name VARCHAR(150) NOT NULL,
+                venue_name VARCHAR(150) NOT NULL DEFAULT '',
+                source_type VARCHAR(30) NOT NULL DEFAULT 'mp4',
+                stream_url TEXT NOT NULL DEFAULT '',
+                video_filename VARCHAR(255) NOT NULL DEFAULT '',
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (venue_id, camera_id)
+            );
+            """)
             db.execute("""
             CREATE INDEX IF NOT EXISTS ix_occupancy_snapshots_rest_time
             ON tables.occupancy_snapshots (restaurant_id, recorded_at DESC);
+            """)
+            db.execute("""
+            CREATE TABLE IF NOT EXISTS tables.staff_post_stats (
+                session_id VARCHAR(100) NOT NULL,
+                zone_name VARCHAR(100) NOT NULL,
+                restaurant_id VARCHAR(100) NOT NULL DEFAULT 'default',
+                zone_type VARCHAR(50) NOT NULL DEFAULT 'staff_post',
+                role VARCHAR(100) NOT NULL DEFAULT 'Персонал',
+                present_now BOOLEAN NOT NULL DEFAULT FALSE,
+                presence_pct REAL NOT NULL DEFAULT 0,
+                present_seconds REAL NOT NULL DEFAULT 0,
+                absent_seconds REAL NOT NULL DEFAULT 0,
+                phone_seconds REAL NOT NULL DEFAULT 0,
+                phone_incidents INT NOT NULL DEFAULT 0,
+                incidents_count INT NOT NULL DEFAULT 0,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (session_id, zone_name)
+            );
             """)

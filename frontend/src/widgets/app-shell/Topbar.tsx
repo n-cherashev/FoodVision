@@ -8,6 +8,7 @@ import { useRouter } from "@/app/router/RouterContext";
 interface TopbarProps {
   venues: Venue[];
   hasNewEvents: boolean;
+  criticalAlertsCount?: number;
   onOpenMenu: () => void;
   onOpenPeriod: () => void;
 }
@@ -15,11 +16,12 @@ interface TopbarProps {
 export function Topbar({
   venues,
   hasNewEvents,
+  criticalAlertsCount = 0,
   onOpenMenu,
   onOpenPeriod,
 }: TopbarProps) {
   const { page, restaurant, period, url, go } = useRouter();
-  const { backendConnected } = useAppData();
+  const { backendConnected, staticMode, wsConnected, soundMuted, toggleSoundMuted } = useAppData();
 
   const periodBtnLabel =
     period === "today"
@@ -49,7 +51,13 @@ export function Topbar({
 
       <div className="top-actions">
         <span className="badge demo-label">
-          {backendConnected ? "Live · Backend + CV" : "Подключение к backend…"}
+          {backendConnected
+            ? wsConnected
+              ? "Live · WS + CV"
+              : "Live · Backend + CV"
+            : staticMode
+              ? "Демо · Статические данные CV"
+              : "Подключение к backend…"}
         </span>
 
         <label className="venue-field">
@@ -81,13 +89,26 @@ export function Topbar({
           <span>{periodBtnLabel}</span>
         </button>
 
+        <button
+          type="button"
+          className="btn ghost small-btn"
+          title={soundMuted ? "Включить звук алертов" : "Выключить звук алертов"}
+          onClick={toggleSoundMuted}
+        >
+          {soundMuted ? "Звук выкл." : "Звук вкл."}
+        </button>
+
         <Link
-          className="btn ghost icon-only bell"
+          className={`btn ghost icon-only bell ${criticalAlertsCount > 0 ? "has-critical" : ""}`}
           to={url("events", { eventStatus: "new" })}
           aria-label="Новые события"
         >
           <Icon name="bell" />
-          {hasNewEvents ? <span className="bell-count" /> : null}
+          {criticalAlertsCount > 0 ? (
+            <span className="bell-badge-num">{criticalAlertsCount}</span>
+          ) : hasNewEvents ? (
+            <span className="bell-count" />
+          ) : null}
         </Link>
       </div>
     </header>

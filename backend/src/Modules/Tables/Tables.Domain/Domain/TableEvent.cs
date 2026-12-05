@@ -13,6 +13,7 @@ public sealed class TableEvent
     public DateTimeOffset Timestamp { get; private set; }
     public string Description { get; private set; } = null!;
     public string? ActionId { get; private set; }
+    public string? ClipUrl { get; private set; }
     public long Version { get; private set; }
     public DateTimeOffset CreatedAt { get; private set; }
 
@@ -29,7 +30,8 @@ public sealed class TableEvent
         string description,
         string? actionId,
         long version,
-        DateTimeOffset createdAt)
+        DateTimeOffset createdAt,
+        string? clipUrl = null)
     {
         Id = id;
         SessionId = sessionId;
@@ -40,6 +42,7 @@ public sealed class TableEvent
         Timestamp = timestamp;
         Description = description;
         ActionId = actionId;
+        ClipUrl = clipUrl;
         Version = version;
         CreatedAt = createdAt;
     }
@@ -54,7 +57,8 @@ public sealed class TableEvent
         DateTimeOffset timestamp,
         string description,
         string? actionId = null,
-        long version = 1)
+        long version = 1,
+        string? clipUrl = null)
     {
         if (id == Guid.Empty)
             return Result.Failure<TableEvent, string>("Идентификатор события не может быть пустым.");
@@ -78,6 +82,7 @@ public sealed class TableEvent
             description.Trim(),
             actionId?.Trim(),
             version,
-            DateTimeOffset.UtcNow));
+            DateTimeOffset.UtcNow,
+            string.IsNullOrWhiteSpace(clipUrl) ? null : clipUrl.Trim()));
     }
 }

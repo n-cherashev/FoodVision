@@ -33,16 +33,45 @@ class Settings(BaseSettings):
 
     # Waiter / service lifecycle thresholds (Block A)
     SERVICE_ZONE_BUFFER_PX: float = 70.0
-    DISH_DETECTION_CONF: float = 0.20
+    DISH_DETECTION_CONF: float = 0.36
     DISH_BOOTSTRAP_SECONDS: float = 2.5
     DISH_BOOTSTRAP_INTERVAL: float = 0.4
     DISH_CHECK_INTERVAL_SECONDS: float = 1.5
+    DISH_IMGSZ: int = 640
+    DISH_SMOOTHING_WINDOW: int = 5
+    DISH_SMOOTHING_MIN_HITS: int = 3
+    DISH_BASELINE_MIN_SAMPLES: int = 2
+    DISH_STATIC_BASELINE_MAX_CONF: float = 0.50
+    CUSTOM_DISH_MODEL_PATH: str = ""
+    CUSTOM_DISH_CONF: float = 0.32
+    BELONGINGS_DETECTION_CONF: float = 0.32
+    BELONGINGS_AFTER_LEAVE_SECONDS: float = 2.0
+    BELONGINGS_CONFIRM_SECONDS: float = 3.0
+    BELONGINGS_REMOVAL_GRACE_SECONDS: float = 2.0
     SEAT_CONFIRM_SECONDS: float = 2.0
     APPROACH_MIN_SECONDS: float = 4.0
     APPROACH_LEAVE_GRACE_SECONDS: float = 2.0
     SLA_WAIT_SECONDS: float = 300.0
     DEPARTURE_CONFIRM_SECONDS: float = 4.0
     CLEANING_MIN_SECONDS: float = 6.0
+    CLEAN_CONFIRM_SECONDS: float = 5.0
+    MIN_USED_VISIT_SECONDS: float = 120.0
+    WAITER_GUEST_STAND_COOLDOWN_SECONDS: float = 25.0
+    WAITER_MIN_TRAVEL_PX: float = 50.0
+    CLIP_PRE_SECONDS: float = 10.0
+    CLIP_POST_SECONDS: float = 5.0
+    CLIPS_DIR: str = "data/clips"
+    POST_OFF_LIMIT_SECONDS: float = 300.0
+    POST_BREAK_LIMIT_SECONDS: float = 900.0
+    POST_PHONE_SECONDS: float = 180.0
+    POST_PHONE_CONF: float = 0.30
+    QUALITY_MIN_BRIGHTNESS: float = 18.0
+    QUALITY_MAX_BRIGHTNESS: float = 242.0
+    QUALITY_MIN_CONTRAST_STD: float = 8.0
+    QUALITY_MIN_LAPLACIAN_VAR: float = 12.0
+    QUALITY_MIN_FPS: float = 4.0
+    QUALITY_STALE_SECONDS: float = 5.0
+    BACKEND_BASE_URL: str = ""
 
     SAVE_OUTPUT_VIDEO: bool = False
     OUTPUT_VIDEO_PATH: str = "videos/output/restaurant_analysis_output.mp4"

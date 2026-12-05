@@ -1,8 +1,11 @@
+import { useEffect, useState } from "react";
+import type { HourlyOccupancyPoint, ShiftForecastResponse } from "@/shared/api/contracts";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { ForecastForm } from "@/features/shift-forecast/ForecastForm";
-import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
+import { aggregateHourlyOccupancy, fetchShiftForecast } from "@/shared/api/backendClient";
 import { formatShortDate } from "@/shared/lib/format";
 import { getVenueName } from "@/shared/mocks/directory";
+import { Badge } from "@/shared/ui/Badge";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
 import { StatStrip } from "@/shared/ui/StatCard";
@@ -33,19 +36,56 @@ export function ForecastPage() {
   const norm = Number(params.get("norm")) || rules.guests;
   const min = Number(params.get("min")) || rules.min;
 
-  const hourlyPoints = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant);
+  const [forecast, setForecast] = useState<ShiftForecastResponse | null>(null);
+  const [loadingForecast, setLoadingForecast] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingForecast(true);
+    void fetchShiftForecast({ date: planDate, restaurant, norm, min })
+      .then((res) => {
+        if (active) setForecast(res);
+      })
+      .catch(() => {
+        if (active) setForecast(null);
+      })
+      .finally(() => {
+        if (active) setLoadingForecast(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [min, norm, planDate, restaurant]);
+
+  const fallbackHourly = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant);
+  const hourlyPoints: HourlyOccupancyPoint[] = forecast
+    ? forecast.hours.map((h) => ({
+        hour: h.hour,
+        label: h.label,
+        avgGuests: h.expectedAvgGuests,
+        maxGuests: h.expectedPeakGuests,
+        occupancyPct: h.expectedOccupancyPct,
+        samplesCount: h.hasData ? 1 : 0,
+        hasData: h.hasData,
+      }))
+    : fallbackHourly;
+
   const hourlyPeak = Math.max(0, ...hourlyPoints.map((p) => p.maxGuests));
   const summaryPeak =
     restaurant === "all"
       ? summaryByVenue.pat.peakGuests + summaryByVenue.pok.peakGuests
       : summaryByVenue[restaurant].peakGuests;
-  const peak = Math.max(summaryPeak, hourlyPeak);
+  const peak = forecast ? forecast.peakGuests : Math.max(summaryPeak, hourlyPeak);
   const peakHourPoint = hourlyPoints.reduce(
     (best, cur) => (cur.maxGuests > best.maxGuests ? cur : best),
     hourlyPoints[0] ?? { label: "—", maxGuests: 0, hasData: false }
   );
 
-  const need = peak > 0 ? Math.max(min, Math.ceil(peak / norm)) : min;
+  const need = forecast
+    ? forecast.recommendedRoles.waiters
+    : peak > 0
+      ? Math.max(min, Math.ceil(peak / norm))
+      : min;
   const totalSeats = allTables.reduce((s, t) => s + t.capacity, 0);
 
   function handleExport() {
@@ -72,7 +112,7 @@ export function ForecastPage() {
     <>
       <PageHead
         title="Планирование смен"
-        subtitle="Расчёт потребности в официантах по фактической пиковой загрузке из API."
+        subtitle="Почасовой прогноз по дню недели из истории occupancy_snapshots (до 8 недель) и расчёт штата по ролям."
         onExport={handleExport}
       />
 
@@ -96,9 +136,12 @@ export function ForecastPage() {
       <StatStrip
         items={[
           {
-            label: "Зафиксированный пик",
+            label: "Прогнозный пик",
             value: `${peak} гостей`,
-            sub: peak > 0 ? `Пиковый час: ${peakHourPoint.label}` : "Нет наблюдений за период",
+            sub:
+              peak > 0
+                ? `Пиковый час: ${peakHourPoint.label} · история: ${forecast?.historyDaysCount ?? 1} дн.`
+                : "Нет исторических наблюдений",
           },
           {
             label: "Официантов в пик",
@@ -106,14 +149,18 @@ export function ForecastPage() {
             sub: `⌈${peak} / ${norm}⌉, минимум ${min}`,
           },
           {
-            label: "Вместимость зала",
-            value: `${totalSeats} мест`,
-            sub: `Столов в разметке: ${allTables.length}`,
+            label: "Вся смена в пик",
+            value: forecast ? forecast.recommendedRoles.total : need + 1,
+            sub: forecast
+              ? `Офиц: ${forecast.recommendedRoles.waiters} · Хостес: ${forecast.recommendedRoles.hostess} · Бар: ${forecast.recommendedRoles.bartenders}`
+              : `Вместимость зала: ${totalSeats} мест`,
           },
           {
-            label: "Минимальный состав",
-            value: min,
-            sub: "Согласно нормативам ресторана",
+            label: "Пики и спады",
+            value: forecast
+              ? `${forecast.peakIntervals.length} / ${forecast.lowLoadIntervals.length}`
+              : "—",
+            sub: "Пиковых / тихих часов в прогнозе",
             tone: "good",
           },
         ]}
@@ -121,75 +168,105 @@ export function ForecastPage() {
 
       <div className="two-col">
         <Panel
-          title="Почасовой профиль загрузки"
-          subtitle={`${formatShortDate(planDate)} · по фактическим данным из БД`}
+          title="Почасовой прогноз загрузки"
+          subtitle={`${formatShortDate(planDate)} (${forecast?.dayOfWeek ?? ""}) · ${
+            forecast?.usedSameWeekdayOnly
+              ? "по тем же дням недели за 8 недель"
+              : "по накопленной истории за 8 недель"
+          }`}
         >
           <div className="panel-body">
             <HourlyChart points={hourlyPoints} forecast />
             <div className="legend">
               <span>
                 <i className="current" />
-                Макс. гостей по часам
+                Прогноз пика гостей по часам {loadingForecast ? "(обновление…)" : ""}
               </span>
             </div>
-            <div className="forecast-source">
-              Основа расчёта: фактические снимки загрузки из PostgreSQL за выбранный период.
-            </div>
+            {forecast ? (
+              <div className="stack" style={{ marginTop: 12, gap: 8 }}>
+                <div className="recommendation">
+                  <Icon name="alert" />
+                  <span>
+                    <strong>Усилить смену (пики):</strong>{" "}
+                    {forecast.peakIntervals.length > 0
+                      ? forecast.peakIntervals
+                          .map((p) => `${p.label} (${p.expectedPeakGuests} г., нужно ${p.recommendedWaiters} офиц.)`)
+                          .join("; ")
+                      : "выраженных пиковых часов не выявлено."}
+                  </span>
+                </div>
+                <div className="recommendation">
+                  <Icon name="info" />
+                  <span>
+                    <strong>Можно сократить штат (низкая загрузка):</strong>{" "}
+                    {forecast.lowLoadIntervals.length > 0
+                      ? forecast.lowLoadIntervals
+                          .map((p) => `${p.label} (${p.occupancyPct}%, ${p.expectedPeakGuests} г.)`)
+                          .join("; ")
+                      : "периодов низкой загрузки (≤25%) не выявлено."}
+                  </span>
+                </div>
+              </div>
+            ) : null}
           </div>
         </Panel>
 
         <Panel
-          title="Рекомендация по составу"
-          subtitle="Расчёт потребности на основе пикового числа гостей и нормативов"
-          note="Штатное расписание и табель смен не подключены; отображается расчётная потребность по залу."
+          title="Рекомендация по полусменам и ролям"
+          subtitle="Учёт норматива нагрузки и минимального состава из RulesConfig"
+          note="Итоговое расписание утверждает управляющий; прогноз служит ориентиром."
         >
           <div className="table-wrap">
             <table className="data-table compact-table">
               <thead>
                 <tr>
-                  <th>Показатель</th>
-                  <th>Значение</th>
-                  <th>Основание</th>
+                  <th>Полусмена</th>
+                  <th>Пик / Ср.</th>
+                  <th>Официанты</th>
+                  <th>Хостес</th>
+                  <th>Бар</th>
+                  <th>Всего</th>
                 </tr>
               </thead>
               <tbody>
-                <tr>
-                  <td>Пик гостей (факт)</td>
-                  <td>
-                    <strong>{peak}</strong>
-                  </td>
-                  <td>По снимкам видеоаналитики</td>
-                </tr>
-                <tr>
-                  <td>Норматив нагрузки</td>
-                  <td>{norm} гост.</td>
-                  <td>На одного официанта</td>
-                </tr>
-                <tr>
-                  <td>Рекомендовано официантов</td>
-                  <td>
-                    <strong>{need}</strong>
-                  </td>
-                  <td>
-                    max({min}, ⌈{peak} / {norm}⌉)
-                  </td>
-                </tr>
+                {(forecast?.halfShifts ?? []).map((hs) => (
+                  <tr key={hs.title}>
+                    <td>
+                      <strong>{hs.title}</strong>
+                      <div className="small muted">{hs.range}</div>
+                    </td>
+                    <td className="num">
+                      {hs.peakGuests} / {hs.avgGuests}
+                    </td>
+                    <td>
+                      <strong>{hs.waiters}</strong>
+                    </td>
+                    <td>{hs.hostess}</td>
+                    <td>{hs.bartenders}</td>
+                    <td>
+                      <strong>{hs.totalStaff}</strong>
+                    </td>
+                  </tr>
+                ))}
+                {!forecast ? (
+                  <tr>
+                    <td>Вся смена</td>
+                    <td>{peak}</td>
+                    <td>{need}</td>
+                    <td>{peak >= norm ? 1 : 0}</td>
+                    <td>1</td>
+                    <td>{need + (peak >= norm ? 1 : 0) + 1}</td>
+                  </tr>
+                ) : null}
               </tbody>
             </table>
           </div>
+
           <div className="panel-body">
-            <div className="recommendation">
-              <Icon name="info" />
-              <span>
-                {peak > 0
-                  ? `При пике ${peak} гостей достаточно ${need} официантов (с учётом минимума ${min}).`
-                  : `Пока нет зафиксированных пиков, применяется минимальный состав — ${min} официантов.`}
-              </span>
-            </div>
             <button
               type="button"
               className="btn primary"
-              style={{ marginTop: 14 }}
               onClick={() =>
                 savePlan({
                   date: planDate,
@@ -211,6 +288,64 @@ export function ForecastPage() {
           </div>
         </Panel>
       </div>
+
+      {forecast ? (
+        <div style={{ marginTop: 22 }}>
+          <Panel
+            title="Почасовой расчёт потребности по ролям"
+            subtitle="Подсветка пиковых интервалов (усиление) и спадов нагрузки (сокращение)"
+          >
+            <div className="table-wrap">
+              <table className="data-table compact-table">
+                <thead>
+                  <tr>
+                    <th>Час</th>
+                    <th>Ср. гостей</th>
+                    <th>Пик гостей</th>
+                    <th>Загрузка</th>
+                    <th>Интервал</th>
+                    <th>Официанты</th>
+                    <th>Хостес</th>
+                    <th>Бар</th>
+                    <th>Итого</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {forecast.hours.map((h) => (
+                    <tr key={h.hour}>
+                      <td className="num">
+                        <strong>{h.label}</strong>
+                      </td>
+                      <td className="num">{h.hasData ? h.expectedAvgGuests : "—"}</td>
+                      <td className="num">{h.hasData ? h.expectedPeakGuests : "—"}</td>
+                      <td className="num">{h.hasData ? `${h.expectedOccupancyPct}%` : "—"}</td>
+                      <td>
+                        {h.loadZone === "peak" ? (
+                          <Badge color="red">Пик · усилить</Badge>
+                        ) : h.loadZone === "low" ? (
+                          <Badge color="green">Спад · сократить</Badge>
+                        ) : h.loadZone === "normal" ? (
+                          <Badge color="amber">Стандарт</Badge>
+                        ) : (
+                          <Badge>Нет данных</Badge>
+                        )}
+                      </td>
+                      <td>
+                        <strong>{h.waiters}</strong>
+                      </td>
+                      <td>{h.hostess}</td>
+                      <td>{h.bartenders}</td>
+                      <td>
+                        <strong>{h.totalStaff}</strong>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+        </div>
+      ) : null}
 
       {plans.length ? (
         <div style={{ marginTop: 22 }}>

@@ -20,7 +20,7 @@ export function CameraVideoPanel({
   focusSeconds,
   compact = false,
 }: CameraVideoPanelProps) {
-  const { openZoneEditor, startObservation, stopObservation } = useAppData();
+  const { staticMode, openZoneEditor, startObservation, stopObservation } = useAppData();
 
   const {
     videoRef,
@@ -38,16 +38,19 @@ export function CameraVideoPanel({
   const cameraStatus = scenario.cameraStatus ?? "idle";
   const zonesCount = scenario.zonesCount ?? 0;
   const isRunning = cameraStatus === "running";
-  const showLiveStream = videoMode === "processed" && isRunning && Boolean(scenario.streamUrl);
+  const showLiveStream =
+    videoMode === "processed" && isRunning && Boolean(scenario.streamUrl) && !staticMode;
+  const showProcessedClip =
+    videoMode === "processed" && !showLiveStream && (staticMode || (!isRunning && Boolean(scenario.processedUrl)));
 
   useEffect(() => {
     if (focusSeconds !== undefined) {
-      if (!isRunning && videoMode !== "source") {
+      if (!isRunning && !staticMode && videoMode !== "source") {
         switchMode("source");
       }
       seekTo(focusSeconds, false);
     }
-  }, [focusSeconds, isRunning, seekTo, switchMode, videoMode]);
+  }, [focusSeconds, isRunning, seekTo, staticMode, switchMode, videoMode]);
 
   return (
     <div className={`video-widget ${compact ? "is-compact" : ""}`}>
@@ -80,7 +83,7 @@ export function CameraVideoPanel({
           >
             Зоны ({zonesCount})
           </button>
-          {isRunning ? (
+          {staticMode ? null : isRunning ? (
             <button
               type="button"
               className="btn ghost small-btn"
@@ -129,6 +132,19 @@ export function CameraVideoPanel({
             />
             <span className="video-mode-badge">LIVE · AI-ПОТОК</span>
           </>
+        ) : showProcessedClip ? (
+          <video
+            ref={videoRef}
+            src={scenario.processedUrl}
+            poster={scenario.posterUrl}
+            controls
+            playsInline
+            preload="metadata"
+            aria-label={`${scenario.title} — AI-разметка`}
+            onLoadedMetadata={(e) => handleLoadedMetadata(e.currentTarget)}
+            onTimeUpdate={(e) => handleTimeSync(e.currentTarget.currentTime)}
+            onSeeked={(e) => handleTimeSync(e.currentTarget.currentTime)}
+          />
         ) : (
           <div className="video-status-overlay">
             <img
@@ -180,7 +196,9 @@ export function CameraVideoPanel({
           {getVenueName(scenario.venueId)} ·{" "}
           {isRunning
             ? "данные поступают с backend в реальном времени"
-            : "камера готова к запуску"}
+            : staticMode
+              ? "предрасчитанная запись с CV-разметкой"
+              : "камера готова к запуску"}
         </span>
       </div>
     </div>

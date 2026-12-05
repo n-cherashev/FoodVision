@@ -4,6 +4,7 @@ import { formatShortDate } from "@/shared/lib/format";
 export type AppRoutePage =
   | "home"
   | ModuleId
+  | "staff"
   | "events"
   | "reports"
   | "forecast"
@@ -14,6 +15,7 @@ export const ROUTE_PATHS: Record<AppRoutePage, string> = {
   tables: "/tables",
   service: "/service",
   occupancy: "/occupancy",
+  staff: "/staff",
   events: "/events",
   reports: "/reports",
   forecast: "/forecast",
@@ -25,6 +27,7 @@ export const PAGE_TITLES: Record<AppRoutePage, string> = {
   tables: "Статус столов",
   service: "Обслуживание гостей",
   occupancy: "Загрузка зала",
+  staff: "Работа персонала",
   events: "События",
   reports: "Отчёты",
   forecast: "Планирование смен",

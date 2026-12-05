@@ -102,6 +102,41 @@ export function RulesForm({
         </Panel>
 
         <Panel
+          title="Работа персонала (обезличенно)"
+          subtitle="Нормативы присутствия на постах, перерывов и телефона"
+        >
+          <div className="settings-form">
+            {[
+              ["off", "Допустимое отсутствие на посту", "мин"],
+              ["break", "Разрешённая длительность перерыва", "мин"],
+              ["phone", "Удержание телефона на стационарном посту", "мин"],
+            ].map(([key, label, unit]) => {
+              const fieldKey = key as keyof RulesConfig;
+              return (
+                <label className="field" key={key}>
+                  {label}
+                  <div className="row">
+                    <input
+                      className="control"
+                      type="number"
+                      min={1}
+                      max={180}
+                      required
+                      value={draft[fieldKey]}
+                      onChange={(e) => updateField(fieldKey, e.target.value)}
+                    />
+                    <span className="muted small">{unit}</span>
+                  </div>
+                </label>
+              );
+            })}
+            <p className="field-help">
+              Контроль выполняется строго по зонам постов и ролям без биометрии (152-ФЗ / 572-ФЗ).
+            </p>
+          </div>
+        </Panel>
+
+        <Panel
           title="Источники данных"
           subtitle="Подключённые источники текущей среды"
           note="Видеоаналитика и состояния столов поступают через Backend API и PostgreSQL."

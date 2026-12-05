@@ -82,6 +82,7 @@ public sealed class TablesDbContext(DbContextOptions<TablesDbContext> options) :
             builder.Property(e => e.Timestamp).HasColumnName("timestamp");
             builder.Property(e => e.Description).HasColumnName("description");
             builder.Property(e => e.ActionId).HasColumnName("action_id").HasMaxLength(100);
+            builder.Property(e => e.ClipUrl).HasColumnName("clip_url");
             builder.Property(e => e.Version).HasColumnName("version");
             builder.Property(e => e.CreatedAt).HasColumnName("created_at");
 
@@ -101,6 +102,9 @@ public sealed class TablesDbContext(DbContextOptions<TablesDbContext> options) :
             builder.Property(z => z.RestaurantId).HasColumnName("restaurant_id").HasMaxLength(100);
             builder.Property(z => z.Name).HasColumnName("name").HasMaxLength(100);
             builder.Property(z => z.Capacity).HasColumnName("capacity");
+            builder.Property(z => z.ZoneType).HasColumnName("zone_type").HasMaxLength(50).HasDefaultValue("table");
+            builder.Property(z => z.Role).HasColumnName("role").HasMaxLength(100);
+            builder.Property(z => z.CameraId).HasColumnName("camera_id").HasMaxLength(100);
             builder.Property(z => z.IsActive).HasColumnName("is_active");
             builder.Property(z => z.CreatedAt).HasColumnName("created_at");
             builder.Property(z => z.UpdatedAt).HasColumnName("updated_at");

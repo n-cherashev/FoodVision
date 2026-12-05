@@ -4,12 +4,14 @@ on:
   push:
     branches:
       - master
+      - main
       - dev
       - "feat/**"
       - "refactor/**"
   pull_request:
     branches:
       - master
+      - main
       - dev
 
 permissions:
@@ -48,12 +50,30 @@ jobs:
       - name: Run analytics unit tests
         run: >-
           uv run --no-sync python -m unittest
-          tests/test_camera_connector.py
-          tests/test_api.py
-          tests/test_logged_count.py
-          tests/test_standing_filter.py
-          tests/test_table_state_machine.py
+          tests.test_camera_connector
+          tests.test_api
+          tests.test_logged_count
+          tests.test_standing_filter
+          tests.test_table_state_machine
+          tests.test_dish_and_belongings
+          tests.test_staff_posts_and_phone
+          tests.test_waiter_and_clips
+          tests.test_stream_quality
+          tests.test_dish_throttle
           -v
+
+  backend-checks:
+    name: Backend · Build & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and test .NET backend
+        run: >-
+          docker run --rm -v "${{ github.workspace }}/backend:/src" -w /src
+          mcr.microsoft.com/dotnet/sdk:11.0
+          sh -c "dotnet build src/FoodVision.App/FoodVision.App.csproj -c Release && dotnet test tests/FoodVision.UnitTests/FoodVision.UnitTests.csproj -c Release"
 
   frontend-checks:
     name: Frontend · Typecheck & Build
@@ -76,6 +96,11 @@ jobs:
         run: npm ci
 
       - name: Typecheck and build
+        run: npm run build
+
+      - name: Build static GitHub Pages bundle
+        env:
+          VITE_STATIC_MODE: "true"
         run: npm run build
 
   compose-validate:

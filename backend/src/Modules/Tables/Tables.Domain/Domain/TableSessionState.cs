@@ -3,6 +3,12 @@ using FoodVision.Orders.Contracts;
 
 namespace FoodVision.Tables.Domain;
 
+public sealed record VideoObservationEvent(
+    string EventType,
+    double VideoPositionSeconds,
+    string Description,
+    string? ClipUrl = null);
+
 public sealed class TableSessionState
 {
     private readonly List<TableOrderInfo> _orders = new();
@@ -83,7 +89,9 @@ public sealed class TableSessionState
         DataFreshness freshness,
         double videoPositionSeconds,
         DateTimeOffset timestamp,
-        string? actionId = null)
+        string? actionId = null,
+        string? serviceState = null,
+        IReadOnlyList<VideoObservationEvent>? serviceEvents = null)
     {
         if (!double.IsFinite(videoPositionSeconds) || videoPositionSeconds < 0)
             return UnitResult.Failure<string>("Позиция видео должна быть неотрицательным конечным числом.");
@@ -100,7 +108,7 @@ public sealed class TableSessionState
                 UpdatedAt = timestamp;
                 RecordEvent(TableEventType.FreshnessChanged, TableEventSource.VideoAnalytics,
                     videoPositionSeconds, timestamp,
-                    $"Актуальность данных видеоаналитики изменилась с {previousFreshness} на {freshness}", null);
+                    $"Актуальность данных видеоаналитики изменилась: {FormatFreshnessRu(previousFreshness)} → {FormatFreshnessRu(freshness)}", null);
                 Version++;
             }
             if (actionId != null) _handledActionIds.Add(actionId);
@@ -122,7 +130,7 @@ public sealed class TableSessionState
             VideoFreshness = DataFreshness.Fresh;
             RecordEvent(TableEventType.FreshnessChanged, TableEventSource.VideoAnalytics,
                 videoPositionSeconds, timestamp,
-                $"Актуальность данных видеоаналитики восстановлена: {previousFreshness} -> Fresh", null);
+                $"Актуальность данных видеоаналитики восстановлена: {FormatFreshnessRu(previousFreshness)} → актуальны", null);
         }
 
         LastVideoPositionSeconds = videoPositionSeconds;
@@ -148,7 +156,46 @@ public sealed class TableSessionState
         }
         HasBelongings = newHasBelongings;
 
+        var eventsBefore = _uncommittedEvents.Count;
         RecalculateOccupancy(videoPositionSeconds, timestamp, TableEventSource.VideoAnalytics);
+        var cleaningRequiredRecorded = _uncommittedEvents
+            .Skip(eventsBefore)
+            .Any(e => e.EventType == TableEventType.CleaningRequired);
+
+        if (!string.IsNullOrWhiteSpace(serviceState))
+        {
+            var normalized = serviceState.Trim().ToLowerInvariant();
+            if (!IsOccupied)
+            {
+                if (normalized is "needs_cleaning" or "cleaning")
+                {
+                    CleaningStatus = TableCleaningStatus.NeedsCleaning;
+                }
+                else if (normalized == "available")
+                {
+                    CleaningStatus = TableCleaningStatus.Ready;
+                }
+            }
+        }
+
+        if (serviceEvents is { Count: > 0 })
+        {
+            foreach (var svcEvt in serviceEvents)
+            {
+                if (!Enum.TryParse<TableEventType>(svcEvt.EventType, ignoreCase: true, out var parsedType))
+                    continue;
+                if (parsedType == TableEventType.CleaningRequired && cleaningRequiredRecorded)
+                    continue;
+                RecordEvent(
+                    parsedType,
+                    TableEventSource.VideoAnalytics,
+                    svcEvt.VideoPositionSeconds,
+                    timestamp,
+                    svcEvt.Description,
+                    null,
+                    svcEvt.ClipUrl);
+            }
+        }
 
         if (actionId != null) _handledActionIds.Add(actionId);
         Version++;
@@ -418,13 +465,21 @@ public sealed class TableSessionState
         }
     }
 
+    private static string FormatFreshnessRu(DataFreshness freshness) => freshness switch
+    {
+        DataFreshness.Fresh => "актуальны",
+        DataFreshness.Stale => "устарели",
+        _ => "нет данных",
+    };
+
     private void RecordEvent(
         TableEventType eventType,
         TableEventSource source,
         double? videoPositionSeconds,
         DateTimeOffset timestamp,
         string description,
-        string? actionId)
+        string? actionId,
+        string? clipUrl = null)
     {
         var evtResult = TableEvent.Create(
             Guid.NewGuid(),
@@ -436,7 +491,8 @@ public sealed class TableSessionState
             timestamp,
             description,
             actionId,
-            Version);
+            Version,
+            clipUrl);
 
         if (evtResult.IsSuccess)
         {

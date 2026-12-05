@@ -4,6 +4,7 @@ import { filterOperationalEvents } from "@/entities/event/model";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { FilterBar } from "@/shared/ui/FilterBar";
+import { DataFreshnessBanner } from "@/shared/ui/DataFreshnessBanner";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
 import { StatStrip } from "@/shared/ui/StatCard";
@@ -89,6 +90,13 @@ export function TablesPage() {
           Выбрать другую камеру
         </Link>
       </div>
+
+      <DataFreshnessBanner
+        camera={activeCamera}
+        dataFreshness={scenario.dataFreshness}
+        qualityStatus={scenario.qualityStatus}
+        qualityIssues={scenario.qualityIssues}
+      />
 
       <FilterBar onReset={() => go("tables", { camera: activeCamera?.id ?? "hall-01" })}>
         <label className="field">

@@ -5,12 +5,15 @@ import type {
   EventReview,
   HourlyOccupancyPoint,
   ModuleId,
+  NotificationSettings,
   OccupancySessionItem,
   OperationalEvent,
   PeriodPreset,
   PhysicalTableState,
   RulesConfig,
   SavedPlan,
+  ShiftForecastResponse,
+  StaffPostSummary,
   TableEntity,
   TablePointDto,
   TableTimelineStep,
@@ -56,6 +59,7 @@ export interface BackendTableEventDto {
   actionId: string | null;
   version: number;
   createdAt: string;
+  clipUrl?: string | null;
   actualValue?: number;
   unit?: string;
 }
@@ -88,6 +92,7 @@ export interface BackendLiveTableStatusDto {
   staff_visits_count: number;
   staff_at_table: boolean;
   dishes_detected: boolean;
+  has_belongings?: boolean;
   needs_cleaning_seconds: number;
   cleaning_seconds: number;
 }
@@ -114,14 +119,48 @@ export interface BackendVenueOverviewDto {
       total_tables: number;
       occupied_tables: number;
       seated_guests: number;
+      standing_guests?: number;
+      total_guests?: number;
       staff_at_tables: number;
+      staff_posts?: Array<{
+        zoneName: string;
+        zoneType: string;
+        role: string;
+        presentNow: boolean;
+        presencePct: number;
+        presentSeconds: number;
+        absentSeconds: number;
+        phoneSeconds: number;
+        phoneIncidents: number;
+        incidentsCount: number;
+      }>;
       alerts_count: number;
       video_time: number;
       tables: BackendLiveTableStatusDto[];
     } | null;
+    sourceType?: "mp4" | "rtsp" | "http";
+    streamUrl?: string;
+    dataFreshness?: "Fresh" | "Stale" | "NoData";
+    qualityStatus?: "ok" | "degraded" | "critical" | "unknown";
+    qualityIssues?: string[];
   };
+  cameras?: Array<BackendVenueOverviewDto["camera"]>;
   zones: TableZoneDto[];
   tableStates: BackendTableSessionStateDto[];
+  staffPosts?: Array<{
+    sessionId: string;
+    zoneName: string;
+    restaurantId: string;
+    zoneType: string;
+    role: string;
+    presentNow: boolean;
+    presencePct: number;
+    presentSeconds: number;
+    absentSeconds: number;
+    phoneSeconds: number;
+    phoneIncidents: number;
+    incidentsCount: number;
+  }>;
   events: BackendTableEventDto[];
   occupancySessions: BackendOccupancySessionDto[];
   hourlyOccupancy?: HourlyOccupancyPoint[];
@@ -141,10 +180,61 @@ export interface BackendOverviewDto {
   };
 }
 
+export interface StaticTimelinePoint {
+  time: number;
+  seated_guests: number;
+  standing_guests: number;
+  total_guests: number;
+  staff_at_tables: number;
+  tables: BackendLiveTableStatusDto[];
+  staff_posts?: BackendVenueOverviewDto["staffPosts"];
+}
+
+export interface StaticPlatformPayload {
+  generatedAt: string;
+  overview: BackendOverviewDto;
+  forecasts?: Partial<Record<VenueScope, ShiftForecastResponse>>;
+  timelines?: Partial<Record<VenueId, StaticTimelinePoint[]>>;
+}
+
+export const IS_STATIC_MODE = import.meta.env.VITE_STATIC_MODE === "true";
+
+let staticPayloadPromise: Promise<StaticPlatformPayload> | null = null;
+
+export async function loadStaticPlatformData(): Promise<StaticPlatformPayload> {
+  if (!staticPayloadPromise) {
+    const url = `${import.meta.env.BASE_URL}demo/static-platform-data.json`;
+    staticPayloadPromise = fetch(url)
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.json() as Promise<StaticPlatformPayload>;
+      })
+      .catch((err) => {
+        staticPayloadPromise = null;
+        throw err;
+      });
+  }
+  return staticPayloadPromise;
+}
+
 const API_BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
 export function apiUrl(path: string): string {
+  if (path.startsWith("demo/")) {
+    return `${import.meta.env.BASE_URL}${path}`;
+  }
   return `${API_BASE}${path}`;
+}
+
+export function getEventsWsUrl(): string {
+  if (API_BASE.startsWith("https://")) {
+    return `wss://${API_BASE.slice("https://".length)}/api/ws/events`;
+  }
+  if (API_BASE.startsWith("http://")) {
+    return `ws://${API_BASE.slice("http://".length)}/api/ws/events`;
+  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/api/ws/events`;
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -186,7 +276,16 @@ export async function fetchPlatformOverview(params?: {
 }
 
 export async function fetchTableZones(venueId: string): Promise<TableZoneDto[]> {
-  return requestJson<TableZoneDto[]>(`/api/tables/zones?restaurantId=${encodeURIComponent(venueId)}`);
+  if (IS_STATIC_MODE) {
+    const data = await loadStaticPlatformData();
+    return data.overview.venues.find((v) => v.id === venueId)?.zones ?? [];
+  }
+  try {
+    return await requestJson<TableZoneDto[]>(`/api/tables/zones?restaurantId=${encodeURIComponent(venueId)}`);
+  } catch {
+    const data = await loadStaticPlatformData();
+    return data.overview.venues.find((v) => v.id === venueId)?.zones ?? [];
+  }
 }
 
 export async function saveTableZones(venueId: string, zones: TableZoneDto[]): Promise<TableZoneDto[]> {
@@ -279,6 +378,28 @@ export async function resetRulesRemote(): Promise<RulesConfig> {
   return requestJson<RulesConfig>("/api/platform/rules/reset", { method: "POST" });
 }
 
+export async function fetchNotificationSettings(): Promise<NotificationSettings> {
+  return requestJson<NotificationSettings>("/api/platform/notifications");
+}
+
+export async function saveNotificationSettings(
+  settings: NotificationSettings
+): Promise<NotificationSettings> {
+  return requestJson<NotificationSettings>("/api/platform/notifications", {
+    method: "PUT",
+    body: JSON.stringify(settings),
+  });
+}
+
+export async function testNotificationSettings(
+  settings: NotificationSettings
+): Promise<{ ok: boolean; message: string }> {
+  return requestJson<{ ok: boolean; message: string }>("/api/platform/notifications/test", {
+    method: "POST",
+    body: JSON.stringify(settings),
+  });
+}
+
 export async function saveReviewRemote(
   eventId: string,
   review: EventReview
@@ -299,6 +420,103 @@ export async function savePlanRemote(plan: SavedPlan): Promise<SavedPlan[]> {
   });
 }
 
+function computeStaticForecast(
+  base: ShiftForecastResponse,
+  params: { date: string; restaurant: VenueScope; norm: number; min: number }
+): ShiftForecastResponse {
+  const norm = Math.max(1, params.norm);
+  const min = Math.max(1, params.min);
+  const peak = base.peakGuests;
+  const waiters = peak > 0 ? Math.max(min, Math.ceil(peak / norm)) : min;
+  return {
+    ...base,
+    date: params.date,
+    restaurant: params.restaurant,
+    norm,
+    minWaiters: min,
+    hours: base.hours.map((h) => ({
+      ...h,
+      recommendedWaiters: h.expectedPeakGuests > 0 ? Math.max(min, Math.ceil(h.expectedPeakGuests / norm)) : min,
+    })),
+    recommendedRoles: {
+      ...base.recommendedRoles,
+      waiters,
+    },
+  };
+}
+
+export async function fetchShiftForecast(params: {
+  date: string;
+  restaurant: VenueScope;
+  norm: number;
+  min: number;
+}): Promise<ShiftForecastResponse> {
+  if (IS_STATIC_MODE) {
+    const staticData = await loadStaticPlatformData();
+    const base = staticData.forecasts?.[params.restaurant] ?? staticData.forecasts?.all;
+    if (base) return computeStaticForecast(base, params);
+    throw new Error("Статический прогноз не найден");
+  }
+  const qs = new URLSearchParams({
+    date: params.date,
+    restaurant: params.restaurant,
+    norm: String(params.norm),
+    min: String(params.min),
+    tzOffsetMinutes: String(-new Date().getTimezoneOffset()),
+  });
+  try {
+    return await requestJson<ShiftForecastResponse>(`/api/platform/forecast?${qs.toString()}`);
+  } catch {
+    const staticData = await loadStaticPlatformData();
+    const base = staticData.forecasts?.[params.restaurant] ?? staticData.forecasts?.all;
+    if (base) return computeStaticForecast(base, params);
+    throw new Error("Нет связи с сервером прогноза");
+  }
+}
+
+export async function upsertCameraRemote(payload: {
+  venueId: VenueId;
+  cameraId: string;
+  code: string;
+  name: string;
+  venueName: string;
+  sourceType: "mp4" | "rtsp" | "http";
+  streamUrl: string;
+  videoFilename: string;
+}): Promise<Record<string, unknown>> {
+  return requestJson<Record<string, unknown>>("/api/cameras", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteCameraRemote(venueId: VenueId, cameraId: string): Promise<void> {
+  await requestJson<Record<string, unknown>>(
+    `/api/cameras/${encodeURIComponent(venueId)}/${encodeURIComponent(cameraId)}`,
+    { method: "DELETE" }
+  );
+}
+
+export async function confirmTableCleaning(
+  sessionId: string,
+  tableId: string,
+  videoPositionSeconds = 0
+): Promise<BackendTableSessionStateDto> {
+  try {
+    return await requestJson<BackendTableSessionStateDto>("/api/tables/cleaning/confirm", {
+      method: "POST",
+      body: JSON.stringify({
+        sessionId,
+        tableId,
+        videoPositionSeconds: Math.max(0, Number.isFinite(videoPositionSeconds) ? videoPositionSeconds : 0),
+      }),
+    });
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : "Не удалось подтвердить готовность стола";
+    throw new Error(raw || "Домен отклонил подтверждение готовности стола");
+  }
+}
+
 export function toPointsArray(pts: TablePointDto[]): [number, number][] {
   return pts.map((p) => [Math.round(p.x), Math.round(p.y)]);
 }
@@ -316,16 +534,69 @@ function mapPhysicalState(
     if (live.service_state === "needs_cleaning" || live.service_state === "cleaning") {
       return "dirty";
     }
-    if (live.count > 0 || live.state === "occupied") {
+    if (live.count > 0 || live.has_belongings || live.state === "occupied" || persisted?.isOccupied) {
       return "occupied";
     }
     return "ready";
   }
   if (persisted) {
+    if (persisted.isOccupied || persisted.peopleCount > 0 || persisted.hasBelongings) return "occupied";
     if (persisted.cleaningStatus === "NeedsCleaning") return "dirty";
-    if (persisted.isOccupied || persisted.peopleCount > 0) return "occupied";
   }
   return "ready";
+}
+
+const EVENT_TYPE_LABELS: Record<string, string> = {
+  CleaningRequired: "Требуется уборка стола",
+  CleaningStarted: "Начата уборка стола",
+  CleaningCompleted: "Уборка стола завершена",
+  CleaningConfirmed: "Готовность стола подтверждена",
+  CleaningOverdue: "Просрочена уборка стола",
+  SlaOverdue: "Превышено ожидание официанта",
+  StaffApproached: "Подход официанта к столу",
+  ServiceStarted: "Начато ожидание обслуживания",
+  PeopleArrived: "Гости сели за стол",
+  OccupancyChanged: "Изменение посадки за столом",
+  PeopleLeft: "Гости покинули стол",
+  ItemsPlaced: "На столе обнаружены личные вещи",
+  ItemsRemoved: "Личные вещи убраны со стола",
+  OrderOpened: "Открыт заказ",
+  OrderPaid: "Заказ оплачен",
+  OrderClosed: "Заказ закрыт",
+  OrderCancelled: "Заказ отменён",
+  OrderTransferred: "Заказ перенесён на другой стол",
+  FreshnessChanged: "Изменение актуальности видеоданных",
+  PostUnattended: "Пост персонала без сотрудника",
+  BreakExceeded: "Превышен перерыв персонала",
+  PhoneUsageDetected: "Телефон на стационарном посту",
+  CameraQualityAlert: "Проблема качества / видимости камеры",
+};
+
+export function localizeEventTypeLabel(eventType?: string | null): string {
+  if (!eventType) return "Системное событие";
+  return EVENT_TYPE_LABELS[eventType] ?? "Системное событие";
+}
+
+function localizeEventDescription(description: string): string {
+  if (!description) return "";
+  return description
+    .replace(/\bNoData\b/g, "нет данных")
+    .replace(/\bStale\b/g, "данные устарели")
+    .replace(/\bFresh\b/g, "актуальны");
+}
+
+function formatEventSubject(eventType: string, tableId: string): string {
+  if (
+    eventType === "PostUnattended" ||
+    eventType === "BreakExceeded" ||
+    eventType === "PhoneUsageDetected"
+  ) {
+    return `Зона: ${tableId}`;
+  }
+  if (eventType === "CameraQualityAlert") {
+    return `Камера ${tableId}`;
+  }
+  return `Стол ${tableId}`;
 }
 
 function mapEventMeta(evt: BackendTableEventDto): {
@@ -375,6 +646,28 @@ function mapEventMeta(evt: BackendTableEventDto): {
         color: "blue",
         normKey: "clean",
         unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "CleaningConfirmed":
+      return {
+        module: "tables",
+        title: "Готовность стола подтверждена",
+        type: "Готовность",
+        icon: "check",
+        color: "blue",
+        normKey: "clean",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "CleaningOverdue":
+      return {
+        module: "tables",
+        title: "Просрочена уборка стола",
+        type: "Просрочка уборки",
+        icon: "alert",
+        color: "red",
+        normKey: "clean",
+        unit: evt.unit ?? "мин",
         actual: realActual,
       };
     case "SlaOverdue":
@@ -445,10 +738,142 @@ function mapEventMeta(evt: BackendTableEventDto): {
         unit: evt.unit ?? "гостей",
         actual: realActual,
       };
+    case "ItemsPlaced":
+      return {
+        module: "tables",
+        title: "На столе обнаружены личные вещи",
+        type: "Личные вещи",
+        icon: "table",
+        color: "amber",
+        normKey: "clean",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "ItemsRemoved":
+      return {
+        module: "tables",
+        title: "Личные вещи убраны со стола",
+        type: "Личные вещи",
+        icon: "table",
+        color: "blue",
+        normKey: "clean",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "OrderOpened":
+      return {
+        module: "tables",
+        title: "Открыт заказ",
+        type: "Заказ",
+        icon: "bell",
+        color: "blue",
+        normKey: "clean",
+        unit: evt.unit ?? "шт",
+        actual: realActual,
+      };
+    case "OrderPaid":
+      return {
+        module: "tables",
+        title: "Заказ оплачен",
+        type: "Заказ",
+        icon: "bell",
+        color: "blue",
+        normKey: "clean",
+        unit: evt.unit ?? "шт",
+        actual: realActual,
+      };
+    case "OrderClosed":
+      return {
+        module: "tables",
+        title: "Заказ закрыт",
+        type: "Заказ",
+        icon: "bell",
+        color: "blue",
+        normKey: "clean",
+        unit: evt.unit ?? "шт",
+        actual: realActual,
+      };
+    case "OrderCancelled":
+      return {
+        module: "tables",
+        title: "Заказ отменён",
+        type: "Заказ",
+        icon: "alert",
+        color: "amber",
+        normKey: "clean",
+        unit: evt.unit ?? "шт",
+        actual: realActual,
+      };
+    case "OrderTransferred":
+      return {
+        module: "tables",
+        title: "Заказ перенесён на другой стол",
+        type: "Заказ",
+        icon: "bell",
+        color: "blue",
+        normKey: "clean",
+        unit: evt.unit ?? "шт",
+        actual: realActual,
+      };
+    case "FreshnessChanged":
+      return {
+        module: "tables",
+        title: "Изменение актуальности видеоданных",
+        type: "Актуальность данных",
+        icon: "camera",
+        color: "amber",
+        normKey: "clean",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "PostUnattended":
+      return {
+        module: "service",
+        title: "Пост персонала без сотрудника",
+        type: "Пост персонала",
+        icon: "shield",
+        color: "red",
+        normKey: "off",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "BreakExceeded":
+      return {
+        module: "service",
+        title: "Превышен перерыв персонала",
+        type: "Перерыв",
+        icon: "clock",
+        color: "amber",
+        normKey: "break",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "PhoneUsageDetected":
+      return {
+        module: "service",
+        title: "Телефон на стационарном посту",
+        type: "Телефон на посту",
+        icon: "alert",
+        color: "red",
+        normKey: "phone",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
+    case "CameraQualityAlert":
+      return {
+        module: "tables",
+        title: "Проблема качества / видимости камеры",
+        type: "Качество камеры",
+        icon: "camera",
+        color: "red",
+        normKey: "clean",
+        unit: evt.unit ?? "сек",
+        actual: realActual,
+      };
     default:
       return {
         module: "tables",
-        title: evt.eventType,
+        title: "Системное событие",
         type: "Событие",
         icon: "bell",
         color: "amber",
@@ -517,7 +942,9 @@ export function aggregateHourlyOccupancy(
 
 export function mapOverviewToFrontendState(
   overview: BackendOverviewDto,
-  rules: RulesConfig
+  rules: RulesConfig,
+  timelines?: Partial<Record<VenueId, StaticTimelinePoint[]>>,
+  staticMode = false
 ): {
   venues: Venue[];
   cameras: Camera[];
@@ -528,6 +955,7 @@ export function mapOverviewToFrontendState(
   heatmapByVenue: Record<VenueId, DailyHourlyRow[]>;
   summaryByVenue: Record<VenueId, VenueMetricsSummary>;
   sessionsByVenue: Record<VenueId, OccupancySessionItem[]>;
+  staffPosts: StaffPostSummary[];
 } {
   const venues: Venue[] = overview.venues.map((v) => ({
     id: v.id,
@@ -536,24 +964,34 @@ export function mapOverviewToFrontendState(
     scenarioId: v.scenarioId,
   }));
 
-  const cameras: Camera[] = overview.venues.map((v) => ({
-    id: v.camera.id,
-    venueId: v.id,
-    name: v.camera.name,
-    code: v.camera.code,
-    modules: ["tables", "service", "occupancy"],
-    zone:
-      v.zones.length > 0
-        ? `Столов: ${v.zones.length} · ${v.zones.reduce((s, z) => s + z.capacity, 0)} мест`
-        : "Зоны не размечены",
-    scenarioId: v.scenarioId,
-    status: v.camera.status,
-    videoFilename: v.camera.videoFilename,
-    zonesCount: v.zones.length,
-    videoTime: v.camera.videoTime,
-    durationSeconds: v.camera.durationSeconds,
-    error: v.camera.error,
-  }));
+  const cameras: Camera[] = overview.venues.flatMap((v) => {
+    const camList = v.cameras && v.cameras.length > 0 ? v.cameras : [v.camera];
+    const tableZones = v.zones.filter((z) => (z.zoneType ?? "table") === "table");
+    const zoneDesc =
+      tableZones.length > 0
+        ? `Столов: ${tableZones.length} · ${tableZones.reduce((s, z) => s + z.capacity, 0)} мест`
+        : "Зоны не размечены";
+    return camList.map((cam) => ({
+      id: cam.id,
+      venueId: v.id,
+      name: cam.name,
+      code: cam.code,
+      modules: ["tables", "service", "occupancy"] as ModuleId[],
+      zone: zoneDesc,
+      scenarioId: v.scenarioId,
+      sourceType: cam.sourceType ?? "mp4",
+      streamUrl: cam.streamUrl ?? "",
+      status: cam.status,
+      videoFilename: cam.videoFilename,
+      zonesCount: v.zones.length,
+      videoTime: cam.videoTime,
+      durationSeconds: cam.durationSeconds,
+      error: cam.error,
+      dataFreshness: cam.dataFreshness ?? "NoData",
+      qualityStatus: cam.qualityStatus ?? "unknown",
+      qualityIssues: cam.qualityIssues ?? [],
+    }));
+  });
 
   const scenariosByVenue = {} as Record<VenueId, VideoScenario>;
   const hourlyOccupancyByVenue = {} as Record<VenueId, HourlyOccupancyPoint[]>;
@@ -562,6 +1000,7 @@ export function mapOverviewToFrontendState(
   const sessionsByVenue = {} as Record<VenueId, OccupancySessionItem[]>;
   const allTables: TableEntity[] = [];
   const allEvents: OperationalEvent[] = [];
+  const staffPosts: StaffPostSummary[] = [];
 
   for (const v of overview.venues) {
     hourlyOccupancyByVenue[v.id] = v.hourlyOccupancy ?? [];
@@ -569,10 +1008,21 @@ export function mapOverviewToFrontendState(
     summaryByVenue[v.id] = v.metricsSummary ?? EMPTY_SUMMARY;
     sessionsByVenue[v.id] = v.occupancySessions ?? [];
 
-    const isLive = v.camera.status === "running";
-    const liveMap = new Map<string, BackendLiveTableStatusDto>(
-      isLive ? (v.camera.latestStatus?.tables ?? []).map((t) => [t.name, t]) : []
-    );
+    const isLive = !staticMode && v.camera.status === "running";
+    const venueTimeline = !isLive ? (timelines?.[v.id] ?? []) : [];
+    const pickTimelinePoint = (timeSeconds: number): StaticTimelinePoint | undefined => {
+      if (venueTimeline.length === 0) return undefined;
+      let chosen = venueTimeline[0];
+      for (const pt of venueTimeline) {
+        if (pt.time <= timeSeconds + 0.05) {
+          chosen = pt;
+        } else {
+          break;
+        }
+      }
+      return chosen;
+    };
+
     const stateMap = new Map<string, BackendTableSessionStateDto>(
       v.tableStates.map((s) => [s.tableId, s])
     );
@@ -588,75 +1038,146 @@ export function mapOverviewToFrontendState(
       eventsByTable.set(evt.tableId, arr);
     }
 
-    const tables: TableEntity[] = v.zones.map((zone, idx) => {
-      const live = liveMap.get(zone.name);
-      const persisted = stateMap.get(zone.name);
-      const sess = sessionMap.get(zone.name);
-      const state = mapPhysicalState(live, persisted);
-      const guests = live ? live.count : persisted?.peopleCount ?? 0;
-      const occSec =
-        live?.occupancy_seconds ??
-        (sess ? Math.max(0, (sess.endedAt ?? v.camera.videoTime) - sess.startedAt) : null);
-      const waitSec = live?.waiting_seconds ?? 0;
-      const firstContactSec = live?.first_contact_seconds ?? sess?.firstContactAt ?? null;
-      const elapsedSec =
-        state === "dirty"
-          ? Math.max(live?.needs_cleaning_seconds ?? 0, live?.cleaning_seconds ?? 0)
-          : (occSec ?? waitSec);
+    const tableZonesOnly = v.zones.filter((z) => (z.zoneType ?? "table") === "table");
+    const buildTablesForSnapshot = (
+      snapTables: BackendLiveTableStatusDto[] | undefined,
+      atTime: number | null
+    ): TableEntity[] => {
+      const evalLiveMap = new Map<string, BackendLiveTableStatusDto>(
+        (snapTables ?? []).map((t) => [t.name, t])
+      );
+      return tableZonesOnly.map((zone, idx) => {
+        const live = evalLiveMap.get(zone.name);
+        const persisted = live ? undefined : stateMap.get(zone.name);
+        const sess = sessionMap.get(zone.name);
+        const state = mapPhysicalState(live, persisted);
+        const guests = live ? live.count : persisted?.peopleCount ?? 0;
+        const occSec =
+          live?.occupancy_seconds ??
+          (sess ? Math.max(0, (sess.endedAt ?? v.camera.videoTime) - sess.startedAt) : null);
+        const waitSec = live?.waiting_seconds ?? 0;
+        const firstContactSec = live?.first_contact_seconds ?? sess?.firstContactAt ?? null;
+        const elapsedSec =
+          state === "dirty"
+            ? Math.max(live?.needs_cleaning_seconds ?? 0, live?.cleaning_seconds ?? 0)
+            : (occSec ?? waitSec);
 
-      const tableEvents = eventsByTable.get(zone.name) ?? [];
-      const timeline: TableTimelineStep[] =
-        tableEvents.length > 0
-          ? tableEvents.slice(0, 8).map((e) => ({
-              timeLabel: new Date(e.timestamp).toLocaleTimeString("ru-RU", {
-                hour: "2-digit",
-                minute: "2-digit",
-              }),
-              title: mapEventMeta(e).title,
-              detail: e.description,
-              seekSeconds: e.videoPositionSeconds ?? undefined,
-            }))
-          : [
-              {
-                timeLabel: formatVideoSeconds(v.camera.videoTime),
-                title:
-                  state === "occupied"
-                    ? "Стол занят гостями"
-                    : state === "dirty"
-                      ? "Требуется уборка"
-                      : "Стол готов к посадке",
-                detail:
-                  v.camera.status === "running"
+        const rawTableEvents = eventsByTable.get(zone.name) ?? [];
+        const filteredTableEvents =
+          atTime !== null
+            ? rawTableEvents.filter((e) => (e.videoPositionSeconds ?? 0) <= atTime + 0.05)
+            : rawTableEvents;
+        const timeline: TableTimelineStep[] =
+          filteredTableEvents.length > 0
+            ? filteredTableEvents.slice(0, 8).map((e) => ({
+                timeLabel: new Date(e.timestamp).toLocaleTimeString("ru-RU", {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                }),
+                title: mapEventMeta(e).title,
+                detail: localizeEventDescription(e.description),
+                seekSeconds: e.videoPositionSeconds ?? undefined,
+              }))
+            : [
+                {
+                  timeLabel: formatVideoSeconds(atTime ?? v.camera.videoTime),
+                  title:
+                    state === "occupied"
+                      ? "Стол занят гостями"
+                      : state === "dirty"
+                        ? "Требуется уборка"
+                        : "Стол готов к посадке",
+                  detail: isLive
                     ? "Данные поступают в реальном времени от CV-аналитики"
-                    : "Нажмите «Запустить наблюдение» для старта CV-пайплайна",
-                seekSeconds: v.camera.videoTime,
-              },
-            ];
+                    : staticMode
+                      ? "Предрасчитанный кадр CV-пайплайна"
+                      : "Нажмите «Запустить наблюдение» для старта CV-пайплайна",
+                  seekSeconds: atTime ?? v.camera.videoTime,
+                },
+              ];
 
-      return {
-        id: parseTableNumber(zone.name, idx),
-        code: zone.name,
-        venue: v.id,
-        camera: v.camera.id,
-        state,
-        guests,
-        capacity: zone.capacity,
-        elapsedMinutes: Math.max(0, Math.round((elapsedSec / 60) * 10) / 10),
-        approachMinutes:
-          firstContactSec !== null ? Math.round((firstContactSec / 60) * 10) / 10 : null,
-        foodMinutes: 0,
-        billMinutes: 0,
-        dishesDetected: live?.dishes_detected ?? false,
-        staffAtTable: live?.staff_at_table ?? false,
-        staffVisitsCount: live?.staff_visits_count ?? sess?.staffVisitsCount ?? 0,
-        waitingSeconds: waitSec,
-        occupancySeconds: occSec,
-        firstContactSeconds: firstContactSec,
-        timeline,
-      };
-    });
+        return {
+          id: parseTableNumber(zone.name, idx),
+          code: zone.name,
+          venue: v.id,
+          camera: v.camera.id,
+          sessionId: v.camera.sessionId,
+          state,
+          guests,
+          capacity: zone.capacity,
+          elapsedMinutes: Math.max(0, Math.round((elapsedSec / 60) * 10) / 10),
+          approachMinutes:
+            firstContactSec !== null ? Math.round((firstContactSec / 60) * 10) / 10 : null,
+          foodMinutes: 0,
+          billMinutes: 0,
+          dishesDetected: live?.dishes_detected ?? false,
+          hasBelongings: Boolean(live?.has_belongings ?? persisted?.hasBelongings),
+          staffAtTable: live?.staff_at_table ?? false,
+          staffVisitsCount: live?.staff_visits_count ?? sess?.staffVisitsCount ?? 0,
+          waitingSeconds: waitSec,
+          occupancySeconds: occSec,
+          firstContactSeconds: firstContactSec,
+          videoFreshness: persisted?.videoFreshness,
+          ordersFreshness: persisted?.ordersFreshness,
+          timeline,
+        };
+      });
+    };
+
+    const initialTimelineSnap =
+      !isLive && venueTimeline.length > 0 ? venueTimeline[venueTimeline.length - 1] : undefined;
+    const tables = buildTablesForSnapshot(
+      isLive ? (v.camera.latestStatus?.tables ?? []) : initialTimelineSnap?.tables,
+      null
+    );
 
     allTables.push(...tables);
+
+    const livePosts = isLive ? (v.camera.latestStatus?.staff_posts ?? []) : [];
+    const livePostMap = new Map(livePosts.map((p) => [p.zoneName, p]));
+    const dbPosts = v.staffPosts ?? [];
+    const dbPostMap = new Map(dbPosts.map((p) => [p.zoneName, p]));
+    const postZones = v.zones.filter(
+      (z) => z.zoneType === "staff_post" || z.zoneType === "rest_zone"
+    );
+    const seenPostNames = new Set<string>();
+    for (const pz of postZones) {
+      seenPostNames.add(pz.name);
+      const lp = livePostMap.get(pz.name);
+      const dp = dbPostMap.get(pz.name);
+      const src = lp ?? dp;
+      staffPosts.push({
+        venue: v.id,
+        sessionId: v.camera.sessionId,
+        zoneName: pz.name,
+        zoneType: pz.zoneType === "rest_zone" ? "rest_zone" : "staff_post",
+        role: src?.role ?? pz.role ?? (pz.zoneType === "rest_zone" ? "Персонал" : "Пост"),
+        presentNow: src?.presentNow ?? false,
+        presencePct: src?.presencePct ?? 0,
+        presentSeconds: src?.presentSeconds ?? 0,
+        absentSeconds: src?.absentSeconds ?? 0,
+        phoneSeconds: src?.phoneSeconds ?? 0,
+        phoneIncidents: src?.phoneIncidents ?? 0,
+        incidentsCount: src?.incidentsCount ?? 0,
+      });
+    }
+    for (const dp of dbPosts) {
+      if (seenPostNames.has(dp.zoneName)) continue;
+      staffPosts.push({
+        venue: v.id,
+        sessionId: dp.sessionId,
+        zoneName: dp.zoneName,
+        zoneType: dp.zoneType === "rest_zone" ? "rest_zone" : "staff_post",
+        role: dp.role,
+        presentNow: dp.presentNow,
+        presencePct: dp.presencePct,
+        presentSeconds: dp.presentSeconds,
+        absentSeconds: dp.absentSeconds,
+        phoneSeconds: dp.phoneSeconds,
+        phoneIncidents: dp.phoneIncidents,
+        incidentsCount: dp.incidentsCount,
+      });
+    }
 
     const scenarioEvents: VideoScenarioEvent[] = v.events.map((e) => {
       const meta = mapEventMeta(e);
@@ -669,16 +1190,17 @@ export function mapOverviewToFrontendState(
         }),
         module: meta.module,
         title: meta.title,
-        subject: `Стол ${e.tableId}`,
+        subject: formatEventSubject(e.eventType, e.tableId),
         tableCode: e.tableId,
-        person: "CV-аналитика",
+        person: "Видеоаналитика",
         actual: meta.actual,
         normKey: meta.normKey,
         unit: meta.unit as VideoScenarioEvent["unit"],
         type: meta.type,
         icon: meta.icon,
         color: meta.color,
-        description: e.description,
+        description: localizeEventDescription(e.description),
+        clipUrl: e.clipUrl ?? null,
       };
     });
 
@@ -709,13 +1231,16 @@ export function mapOverviewToFrontendState(
         color: ev.color,
         description: ev.description,
         seekSeconds: ev.timeSeconds,
+        clipUrl: rawEvt.clipUrl ?? null,
       });
     });
 
-    const totalSeats = v.zones.reduce((s, z) => s + z.capacity, 0);
+    const totalSeats = tableZonesOnly.reduce((s, z) => s + z.capacity, 0);
     const seatedGuests = isLive
       ? (v.camera.latestStatus?.seated_guests ?? tables.reduce((s, t) => s + t.guests, 0))
       : tables.reduce((s, t) => s + t.guests, 0);
+    const standingGuests = isLive ? (v.camera.latestStatus?.standing_guests ?? 0) : 0;
+    const totalGuests = seatedGuests + standingGuests;
     const staffAtTables = isLive
       ? (v.camera.latestStatus?.staff_at_tables ?? tables.filter((t) => t.staffAtTable).length)
       : tables.filter((t) => t.staffAtTable).length;
@@ -743,6 +1268,15 @@ export function mapOverviewToFrontendState(
             10
           : 0;
 
+    const staticSourceFile =
+      v.id === "pat" ? "waiter_table_lifecycle_1080p.mp4" : "cctv_restaurant_demo.mp4";
+    const staticProcessedFile =
+      v.id === "pat"
+        ? "waiter_table_lifecycle_processed.mp4"
+        : "cctv_restaurant_demo_processed.mp4";
+    const staticSourceUrl = `${import.meta.env.BASE_URL}demo/${staticSourceFile}`;
+    const staticProcessedUrl = `${import.meta.env.BASE_URL}demo/${staticProcessedFile}`;
+
     scenariosByVenue[v.id] = {
       id: v.scenarioId,
       venueId: v.id,
@@ -750,27 +1284,56 @@ export function mapOverviewToFrontendState(
       title: `${v.camera.name} · ${v.name}`,
       subtitle: `${v.camera.videoFilename} · ${v.zones.length} зон`,
       durationSeconds: v.camera.durationSeconds || 45,
-      defaultPreviewSeconds: v.camera.videoTime || 0,
-      sourceUrl: getCameraVideoUrl(v.id, v.camera.id),
-      processedUrl: getCameraVideoUrl(v.id, v.camera.id),
-      streamUrl: getCameraStreamUrl(v.id, v.camera.id, "video"),
+      defaultPreviewSeconds:
+        staticMode && v.camera.durationSeconds
+          ? Math.min(18, Math.max(0, v.camera.durationSeconds * 0.4))
+          : v.camera.videoTime || 0,
+      sourceUrl: staticMode ? staticSourceUrl : getCameraVideoUrl(v.id, v.camera.id),
+      processedUrl: staticProcessedUrl,
+      streamUrl: staticMode ? "" : getCameraStreamUrl(v.id, v.camera.id, "video"),
       cameraStatus: v.camera.status,
       zonesCount: v.zones.length,
       videoTime: v.camera.videoTime,
       cameraError: v.camera.error,
+      dataFreshness: v.camera.dataFreshness ?? "NoData",
+      qualityStatus: v.camera.qualityStatus ?? "unknown",
+      qualityIssues: v.camera.qualityIssues ?? [],
       posterUrl:
         v.id === "pat"
           ? `${import.meta.env.BASE_URL}demo/waiter_table_lifecycle_poster.jpg`
           : `${import.meta.env.BASE_URL}demo/cctv_restaurant_demo_poster.jpg`,
       totalSeats,
-      evaluateAt: () => ({
-        tables,
-        seatedGuests,
-        staffAtTables,
-        avgApproachMinutes,
-        avgCleaningMinutes,
-        events: scenarioEvents,
-      }),
+      evaluateAt: (timeSeconds) => {
+        if (!isLive && venueTimeline.length > 0) {
+          const snap = pickTimelinePoint(timeSeconds);
+          if (snap) {
+            const evalTables = buildTablesForSnapshot(snap.tables, timeSeconds);
+            const evalEvents = scenarioEvents.filter(
+              (ev) => ev.timeSeconds <= timeSeconds + 0.05
+            );
+            return {
+              tables: evalTables,
+              seatedGuests: snap.seated_guests,
+              standingGuests: snap.standing_guests,
+              totalGuests: snap.total_guests,
+              staffAtTables: snap.staff_at_tables,
+              avgApproachMinutes,
+              avgCleaningMinutes,
+              events: evalEvents,
+            };
+          }
+        }
+        return {
+          tables,
+          seatedGuests,
+          standingGuests,
+          totalGuests,
+          staffAtTables,
+          avgApproachMinutes,
+          avgCleaningMinutes,
+          events: scenarioEvents,
+        };
+      },
     };
   }
 
@@ -784,5 +1347,6 @@ export function mapOverviewToFrontendState(
     heatmapByVenue,
     summaryByVenue,
     sessionsByVenue,
+    staffPosts,
   };
 }

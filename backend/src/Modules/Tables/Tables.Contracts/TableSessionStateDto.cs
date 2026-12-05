@@ -40,4 +40,5 @@ public sealed record TableEventDto(
     string Description,
     string? ActionId,
     long Version,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt,
+    string? ClipUrl = null);

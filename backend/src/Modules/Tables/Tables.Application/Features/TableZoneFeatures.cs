@@ -22,7 +22,10 @@ public sealed class GetTableZonesHandler(ITableZoneRepository repository)
             z.Capacity,
             z.Geometry.DisplayPolygon.Select(p => new TablePointDto(p.X, p.Y)).ToList(),
             z.Geometry.CountingPolygon.Select(p => new TablePointDto(p.X, p.Y)).ToList(),
-            z.IsActive
+            z.IsActive,
+            z.ZoneType,
+            z.Role,
+            z.CameraId
         )).ToList();
 
         return Result.Success<IReadOnlyList<TableZoneDto>, string>(dtos);
@@ -54,7 +57,10 @@ public sealed class SaveTableZonesHandler(ITableZoneRepository repository)
                     dto.DisplayPolygon.Select(p => new TablePoint(p.X, p.Y)).ToList(),
                     dto.CountingPolygon.Select(p => new TablePoint(p.X, p.Y)).ToList()
                 ),
-                command.RestaurantId
+                command.RestaurantId,
+                dto.ZoneType,
+                dto.Role,
+                dto.CameraId
             );
         }).ToList();
 
@@ -66,7 +72,10 @@ public sealed class SaveTableZonesHandler(ITableZoneRepository repository)
             z.Capacity,
             z.Geometry.DisplayPolygon.Select(p => new TablePointDto(p.X, p.Y)).ToList(),
             z.Geometry.CountingPolygon.Select(p => new TablePointDto(p.X, p.Y)).ToList(),
-            z.IsActive
+            z.IsActive,
+            z.ZoneType,
+            z.Role,
+            z.CameraId
         )).ToList();
 
         return Result.Success<IReadOnlyList<TableZoneDto>, string>(resultDtos);

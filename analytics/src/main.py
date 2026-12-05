@@ -16,7 +16,7 @@ from config import PROJECT_ROOT, REGIONS_CONFIG_PATH, get_demo_videos_dir, setti
 from counting.load_regions import load_zones
 from database.connection import init_database
 from database.repository import load_active_zones, save_active_zones, sync_tables
-from services.camera_connector import camera_manager
+from services.camera_connector import MockCameraSpec, camera_manager
 from video_processing import (
     get_frame_at,
     get_latest_raw_frame,
@@ -298,8 +298,34 @@ async def reload_tables(payload: dict | list | None = None, restaurant_id: str =
 
 @app.get("/api/cameras")
 def list_mock_cameras():
-    """List pre-configured mock camera connectors and their pipeline status."""
+    """List configured camera connectors and their pipeline status."""
     return {"cameras": camera_manager.list_cameras()}
+
+
+@app.post("/api/cameras")
+def upsert_camera_endpoint(payload: dict):
+    """Register or update an MP4/RTSP/HTTP camera connector in DB and runtime."""
+    venue_id = str(payload.get("venueId") or payload.get("venue_id") or "").strip()
+    camera_id = str(payload.get("cameraId") or payload.get("camera_id") or "").strip()
+    if not venue_id or not camera_id:
+        raise HTTPException(status_code=400, detail="venueId and cameraId are required")
+    spec = MockCameraSpec(
+        venue_id=venue_id,
+        camera_id=camera_id,
+        code=str(payload.get("code") or camera_id.upper()),
+        name=str(payload.get("name") or camera_id),
+        venue_name=str(payload.get("venueName") or payload.get("venue_name") or venue_id),
+        video_filename=str(payload.get("videoFilename") or payload.get("video_filename") or ""),
+        source_type=str(payload.get("sourceType") or payload.get("source_type") or "mp4").lower(),
+        stream_url=str(payload.get("streamUrl") or payload.get("stream_url") or ""),
+    )
+    return camera_manager.upsert_camera(spec)
+
+
+@app.delete("/api/cameras/{venue_id}/{camera_id}")
+async def delete_camera_endpoint(venue_id: str, camera_id: str):
+    await camera_manager.remove_camera(venue_id, camera_id)
+    return {"deleted": True, "venueId": venue_id, "cameraId": camera_id}
 
 
 @app.get("/api/cameras/{venue_id}/{camera_id}")
@@ -397,6 +423,19 @@ async def stream_mock_camera(venue_id: str, camera_id: str, mode: str = "video")
         camera_manager.stream_frames(venue_id, camera_id, mode=mode),
         media_type="multipart/x-mixed-replace; boundary=frame",
     )
+
+
+@app.get("/api/clips/{filename}")
+def get_event_clip(filename: str):
+    """Serve a recorded event video clip MP4."""
+    clean_name = Path(filename).name
+    clips_dir = Path(settings.CLIPS_DIR)
+    if not clips_dir.is_absolute():
+        clips_dir = PROJECT_ROOT / clips_dir
+    clip_path = clips_dir / clean_name
+    if not clip_path.exists():
+        raise HTTPException(status_code=404, detail=f"Clip '{clean_name}' not found")
+    return FileResponse(clip_path, media_type="video/mp4", filename=clean_name)
 
 
 @app.get("/api/status")

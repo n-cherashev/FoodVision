@@ -33,7 +33,14 @@ public sealed class TableZoneRepository(TablesDbContext dbContext) : ITableZoneR
         {
             if (existingDict.TryGetValue(zone.Id, out var existingZone))
             {
-                existingZone.Update(zone.Name, zone.Capacity, zone.Geometry, zone.IsActive);
+                existingZone.Update(
+                    zone.Name,
+                    zone.Capacity,
+                    zone.Geometry,
+                    zone.IsActive,
+                    zone.ZoneType,
+                    zone.Role,
+                    zone.CameraId);
             }
             else
             {

@@ -22,6 +22,7 @@ import type {
   RulesConfig,
   SavedPlan,
   SavedReport,
+  StaffPostSummary,
   TableEntity,
   Venue,
   VenueId,
@@ -29,9 +30,14 @@ import type {
   VideoScenario,
 } from "@/shared/api/contracts";
 import {
+  IS_STATIC_MODE,
+  confirmTableCleaning,
   fetchPlatformOverview,
   getCameraStreamUrl,
   getCameraVideoUrl,
+  getEventsWsUrl,
+  loadStaticPlatformData,
+  localizeEventTypeLabel,
   mapOverviewToFrontendState,
   resetRulesRemote,
   savePlanRemote,
@@ -40,6 +46,7 @@ import {
   startCameraObservation,
   stopCameraObservation,
   type BackendOverviewDto,
+  type StaticPlatformPayload,
 } from "@/shared/api/backendClient";
 import { mockDataSource } from "@/shared/api/mockDataSource";
 import { getScopeVenueIds } from "@/shared/mocks/directory";
@@ -56,10 +63,15 @@ export type ActiveModal =
 interface DataContextValue {
   dataSource: AnalyticsDataSource;
   backendConnected: boolean;
+  staticMode: boolean;
+  wsConnected: boolean;
+  soundMuted: boolean;
+  toggleSoundMuted: () => void;
   backendError: string | null;
   refreshPlatform: () => Promise<void>;
   startObservation: (venueId: VenueId, cameraId: string) => Promise<void>;
   stopObservation: (venueId: VenueId, cameraId: string) => Promise<void>;
+  confirmCleaning: (table: TableEntity, videoPositionSeconds: number) => Promise<{ ok: boolean; error?: string }>;
   openZoneEditor: (venueId: VenueId, cameraId: string) => void;
   user: AuthUser | null;
   authPresets: AuthUser[];
@@ -82,6 +94,7 @@ interface DataContextValue {
   setVideoTime: (venue: VenueId, seconds: number) => void;
   allTables: TableEntity[];
   allEvents: OperationalEvent[];
+  staffPosts: StaffPostSummary[];
   saveRules: (next: RulesConfig) => void;
   restoreRules: () => void;
   saveReview: (eventId: string, review: EventReview) => void;
@@ -164,7 +177,17 @@ export function DataProvider({
   const [reports, setReports] = useState<SavedReport[]>(() => dataSource.getReports());
 
   const [overview, setOverview] = useState<BackendOverviewDto | null>(null);
+  const [timelines, setTimelines] = useState<StaticPlatformPayload["timelines"]>(undefined);
+  const [staticMode, setStaticMode] = useState(IS_STATIC_MODE);
   const [backendConnected, setBackendConnected] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem("restovision_sound_muted") === "1";
+    } catch {
+      return false;
+    }
+  });
   const [backendError, setBackendError] = useState<string | null>(null);
 
   const [videoTimes, setVideoTimes] = useState<Record<VenueId, number>>({
@@ -175,6 +198,48 @@ export function DataProvider({
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const knownCriticalIdsRef = useRef<Set<string>>(new Set());
+  const soundMutedRef = useRef(soundMuted);
+  soundMutedRef.current = soundMuted;
+
+  const toggleSoundMuted = useCallback(() => {
+    setSoundMuted((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem("restovision_sound_muted", next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  const playCriticalChime = useCallback(() => {
+    if (soundMutedRef.current) return;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, ctx.currentTime);
+      osc.frequency.setValueAtTime(660, ctx.currentTime + 0.12);
+      gain.gain.setValueAtTime(0.08, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + 0.34);
+      window.setTimeout(() => {
+        void ctx.close();
+      }, 500);
+    } catch {
+      // ignore audio autoplay restrictions
+    }
+  }, []);
 
   const showToast = useCallback((text: string) => {
     setToastMessage(text);
@@ -185,6 +250,31 @@ export function DataProvider({
   }, []);
 
   const refreshPlatform = useCallback(async () => {
+    const applyStatic = async () => {
+      const payload = await loadStaticPlatformData();
+      setOverview(payload.overview);
+      setTimelines(payload.timelines);
+      setRules({ ...payload.overview.rules, ...dataSource.getRules() });
+      setReviews({ ...payload.overview.reviews, ...dataSource.getReviews() });
+      setPlans(dataSource.getPlans().length > 0 ? dataSource.getPlans() : payload.overview.plans);
+      setBackendConnected(false);
+      setStaticMode(true);
+      setBackendError(null);
+      setVideoTimes((prev) => ({
+        pat: prev.pat > 0 ? prev.pat : 18,
+        pok: prev.pok > 0 ? prev.pok : 18,
+      }));
+    };
+
+    if (IS_STATIC_MODE) {
+      try {
+        await applyStatic();
+      } catch (err) {
+        setBackendError(err instanceof Error ? err.message : "Не удалось загрузить статические данные");
+      }
+      return;
+    }
+
     try {
       const next = await fetchPlatformOverview({
         period,
@@ -192,10 +282,12 @@ export function DataProvider({
         to: toParam,
       });
       setOverview(next);
+      setTimelines(undefined);
       setRules(next.rules);
       setReviews(next.reviews);
       setPlans(next.plans);
       setBackendConnected(true);
+      setStaticMode(false);
       setBackendError(null);
 
       setVideoTimes((prev) => {
@@ -208,18 +300,99 @@ export function DataProvider({
         return updated;
       });
     } catch (err) {
-      setBackendConnected(false);
-      setBackendError(err instanceof Error ? err.message : "Нет связи с backend");
+      try {
+        await applyStatic();
+      } catch {
+        setBackendConnected(false);
+        setBackendError(err instanceof Error ? err.message : "Нет связи с backend");
+      }
     }
-  }, [fromParam, period, toParam]);
+  }, [dataSource, fromParam, period, toParam]);
 
   useEffect(() => {
     void refreshPlatform();
+    if (IS_STATIC_MODE || staticMode) return;
+    const intervalMs = wsConnected ? 5000 : 1500;
     const timer = window.setInterval(() => {
       void refreshPlatform();
-    }, 1500);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [refreshPlatform]);
+  }, [refreshPlatform, staticMode, wsConnected]);
+
+  useEffect(() => {
+    if (IS_STATIC_MODE || staticMode) {
+      setWsConnected(false);
+      return;
+    }
+    let closed = false;
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let refreshDebounce: number | null = null;
+
+    function connect() {
+      if (closed) return;
+      try {
+        ws = new WebSocket(getEventsWsUrl());
+      } catch {
+        setWsConnected(false);
+        return;
+      }
+
+      ws.onopen = () => {
+        if (!closed) setWsConnected(true);
+      };
+
+      ws.onmessage = (msg) => {
+        if (closed) return;
+        try {
+          const parsed = JSON.parse(String(msg.data)) as {
+            type?: string;
+            eventType?: string;
+            tableId?: string;
+            description?: string;
+          };
+          if (parsed.type === "critical_alert") {
+            const eventTitle = localizeEventTypeLabel(parsed.eventType);
+            showToast(
+              parsed.description ||
+                `Критическое оповещение: ${eventTitle}${parsed.tableId ? ` (${parsed.tableId})` : ""}`
+            );
+            playCriticalChime();
+          }
+          if (parsed.type === "observation" || parsed.type === "critical_alert") {
+            if (refreshDebounce) window.clearTimeout(refreshDebounce);
+            refreshDebounce = window.setTimeout(() => {
+              void refreshPlatform();
+            }, 250);
+          }
+        } catch {
+          // ignore malformed messages
+        }
+      };
+
+      ws.onclose = () => {
+        if (closed) return;
+        setWsConnected(false);
+        reconnectTimer = window.setTimeout(connect, 3000);
+      };
+
+      ws.onerror = () => {
+        setWsConnected(false);
+      };
+    }
+
+    connect();
+
+    return () => {
+      closed = true;
+      setWsConnected(false);
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (refreshDebounce) window.clearTimeout(refreshDebounce);
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        ws.close();
+      }
+    };
+  }, [playCriticalChime, refreshPlatform, showToast, staticMode]);
 
   const mapped = useMemo(() => {
     if (!overview) {
@@ -237,6 +410,7 @@ export function DataProvider({
         } as Record<VenueId, VideoScenario>,
         allTables: [] as TableEntity[],
         allEvents: [] as OperationalEvent[],
+        staffPosts: [] as StaffPostSummary[],
         hourlyOccupancyByVenue: { pat: [], pok: [] } as Record<VenueId, HourlyOccupancyPoint[]>,
         heatmapByVenue: { pat: [], pok: [] } as Record<VenueId, DailyHourlyRow[]>,
         summaryByVenue: {
@@ -246,8 +420,8 @@ export function DataProvider({
         sessionsByVenue: { pat: [], pok: [] } as Record<VenueId, OccupancySessionItem[]>,
       };
     }
-    return mapOverviewToFrontendState(overview, rules);
-  }, [dataSource, overview, rules]);
+    return mapOverviewToFrontendState(overview, rules, timelines, staticMode);
+  }, [dataSource, overview, rules, staticMode, timelines]);
 
   const cameras = useMemo(() => {
     const scopeIds = getScopeVenueIds(restaurant);
@@ -263,6 +437,30 @@ export function DataProvider({
     const scopeIds = getScopeVenueIds(restaurant);
     return mapped.allEvents.filter((e) => scopeIds.includes(e.venue));
   }, [mapped.allEvents, restaurant]);
+
+  const scopedStaffPosts = useMemo(() => {
+    const scopeIds = getScopeVenueIds(restaurant);
+    return mapped.staffPosts.filter((p) => scopeIds.includes(p.venue));
+  }, [mapped.staffPosts, restaurant]);
+
+  useEffect(() => {
+    const criticals = mapped.allEvents.filter((e) => e.color === "red");
+    if (knownCriticalIdsRef.current.size === 0 && criticals.length > 0) {
+      for (const c of criticals) knownCriticalIdsRef.current.add(c.id);
+      return;
+    }
+    let newest: OperationalEvent | null = null;
+    for (const c of criticals) {
+      if (!knownCriticalIdsRef.current.has(c.id)) {
+        knownCriticalIdsRef.current.add(c.id);
+        newest = c;
+      }
+    }
+    if (newest && !wsConnected) {
+      showToast(`Алерт: ${newest.title} · ${newest.subject}`);
+      playCriticalChime();
+    }
+  }, [mapped.allEvents, playCriticalChime, showToast, wsConnected]);
 
   const setVideoTime = useCallback((venue: VenueId, seconds: number) => {
     setVideoTimes((prev) => {
@@ -295,6 +493,33 @@ export function DataProvider({
       }
     },
     [refreshPlatform, showToast]
+  );
+
+  const confirmCleaning = useCallback(
+    async (table: TableEntity, videoPositionSeconds: number) => {
+      if (staticMode) {
+        if (table.state === "occupied" || table.hasBelongings) {
+          const reason = "Нельзя подтвердить окончание уборки: стол занят.";
+          showToast(reason);
+          return { ok: false, error: reason };
+        }
+        showToast(`Стол ${table.code}: готовность подтверждена в демо-режиме`);
+        return { ok: true };
+      }
+      const sessionId = table.sessionId || `${table.venue}-${table.camera}`;
+      try {
+        await confirmTableCleaning(sessionId, table.code, videoPositionSeconds);
+        await refreshPlatform();
+        showToast(`Стол ${table.code}: готовность к посадке подтверждена`);
+        return { ok: true };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Не удалось подтвердить готовность стола";
+        showToast(message);
+        return { ok: false, error: message };
+      }
+    },
+    [refreshPlatform, showToast, staticMode]
   );
 
   const loginWithCredentials = useCallback(
@@ -330,6 +555,11 @@ export function DataProvider({
   const saveRules = useCallback(
     (next: RulesConfig) => {
       setRules(next);
+      dataSource.saveRules(next);
+      if (staticMode) {
+        showToast("Нормативы сохранены локально (демо-режим)");
+        return;
+      }
       void saveRulesRemote(next)
         .then((saved) => {
           setRules(saved);
@@ -339,10 +569,16 @@ export function DataProvider({
           showToast("Не удалось сохранить нормативы в БД");
         });
     },
-    [showToast]
+    [dataSource, showToast, staticMode]
   );
 
   const restoreRules = useCallback(() => {
+    if (staticMode) {
+      const defaults = dataSource.resetRules();
+      setRules(defaults);
+      showToast("Исходные нормативы восстановлены");
+      return;
+    }
     void resetRulesRemote()
       .then((defaults) => {
         setRules(defaults);
@@ -351,11 +587,17 @@ export function DataProvider({
       .catch(() => {
         showToast("Не удалось восстановить нормативы");
       });
-  }, [showToast]);
+  }, [dataSource, showToast, staticMode]);
 
   const saveReview = useCallback(
     (eventId: string, review: EventReview) => {
       setActiveModal(null);
+      if (staticMode) {
+        const next = dataSource.saveReview(eventId, review);
+        setReviews((prev) => ({ ...prev, ...next }));
+        showToast("Решение сохранено локально (демо-режим)");
+        return;
+      }
       void saveReviewRemote(eventId, review)
         .then((next) => {
           setReviews(next);
@@ -365,11 +607,17 @@ export function DataProvider({
           showToast("Не удалось сохранить решение в БД");
         });
     },
-    [showToast]
+    [dataSource, showToast, staticMode]
   );
 
   const savePlan = useCallback(
     (plan: SavedPlan) => {
+      if (staticMode) {
+        const next = dataSource.savePlan(plan);
+        setPlans(next);
+        showToast("План смены сохранён локально (демо-режим)");
+        return;
+      }
       void savePlanRemote(plan)
         .then((next) => {
           setPlans(next);
@@ -379,7 +627,7 @@ export function DataProvider({
           showToast("Не удалось сохранить план смены в БД");
         });
     },
-    [showToast]
+    [dataSource, showToast, staticMode]
   );
 
   const saveReport = useCallback(
@@ -395,10 +643,15 @@ export function DataProvider({
     () => ({
       dataSource,
       backendConnected,
+      staticMode,
+      wsConnected,
+      soundMuted,
+      toggleSoundMuted,
       backendError,
       refreshPlatform,
       startObservation,
       stopObservation,
+      confirmCleaning,
       openZoneEditor: (venue, cameraId) =>
         setActiveModal({ type: "zones", venue, cameraId }),
       user,
@@ -422,6 +675,7 @@ export function DataProvider({
       setVideoTime,
       allTables: scopedTables,
       allEvents: scopedEvents,
+      staffPosts: scopedStaffPosts,
       saveRules,
       restoreRules,
       saveReview,
@@ -439,10 +693,15 @@ export function DataProvider({
     [
       dataSource,
       backendConnected,
+      staticMode,
+      wsConnected,
+      soundMuted,
+      toggleSoundMuted,
       backendError,
       refreshPlatform,
       startObservation,
       stopObservation,
+      confirmCleaning,
       user,
       authPresets,
       loginWithCredentials,
@@ -464,6 +723,7 @@ export function DataProvider({
       setVideoTime,
       scopedTables,
       scopedEvents,
+      scopedStaffPosts,
       saveRules,
       restoreRules,
       saveReview,

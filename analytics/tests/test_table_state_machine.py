@@ -190,6 +190,76 @@ class LifecycleTransitionsTests(unittest.TestCase):
         self.assertEqual(snap.service_state, ServiceState.DINING.value)
         self.assertTrue(snap.pre_existing_service)
 
+    def test_needs_cleaning_recovers_to_available_when_clean_confirmed(self):
+        sm = self._make_bootstrapped_sm(clean_confirm_seconds=4.0)
+        # Force into NEEDS_CLEANING via guest+dish visit or direct clean confirmation check
+        sm.reset()
+        for t in (0.0, 1.0, 2.0):
+            sm.update(0, 0, True, t)
+        self.assertEqual(sm.state, ServiceState.NEEDS_CLEANING)
+
+        # No dishes and no staff for 3.9s -> still NEEDS_CLEANING
+        snap = sm.update(0, 0, False, 5.0)
+        self.assertEqual(snap.service_state, ServiceState.NEEDS_CLEANING.value)
+        snap = sm.update(0, 0, False, 8.9)
+        self.assertEqual(snap.service_state, ServiceState.NEEDS_CLEANING.value)
+
+        # At 9.0s (4.0s clean confirmation) -> AVAILABLE
+        snap = sm.update(0, 0, False, 9.0)
+        self.assertEqual(snap.service_state, ServiceState.AVAILABLE.value)
+        self.assertEqual([e.event_type for e in snap.events], ["CleaningCompleted"])
+
+    def test_cleaning_returns_to_needs_cleaning_if_dishes_remain(self):
+        sm = self._make_bootstrapped_sm(cleaning_min_seconds=5.0, approach_leave_grace_seconds=2.0)
+        sm.reset()
+        for t in (0.0, 1.0, 2.0):
+            sm.update(0, 0, True, t)
+        self.assertEqual(sm.state, ServiceState.NEEDS_CLEANING)
+
+        # Cleaner approaches for 5s -> CLEANING
+        sm.update(0, 1, True, 10.0)
+        snap = sm.update(0, 1, True, 15.0)
+        self.assertEqual(snap.service_state, ServiceState.CLEANING.value)
+
+        # Cleaner leaves while dishes are STILL on table -> NEEDS_CLEANING (NOT AVAILABLE)
+        sm.update(0, 0, True, 16.0)
+        snap = sm.update(0, 0, True, 18.5)
+        self.assertEqual(snap.service_state, ServiceState.NEEDS_CLEANING.value)
+        self.assertEqual([e.event_type for e in snap.events], ["CleaningRequired"])
+
+    def test_dining_departure_without_usage_evidence_returns_to_available(self):
+        sm = self._make_bootstrapped_sm(min_used_visit_seconds=120.0)
+        # Brief false sit + false dish flicker that ends with no staff visits and no dishes
+        sm.update(1, 0, False, 5.0)
+        sm.update(1, 0, False, 7.0)  # WAITING_SERVICE
+        # Brief dish flicker puts into DINING without staff visits
+        sm.update(1, 0, True, 8.0)
+        self.assertEqual(sm.state, ServiceState.DINING)
+        # Clear _had_dishes_in_visit to simulate no-usage case from SERVICED/DINING
+        sm._had_dishes_in_visit = False
+        sm.update(0, 0, False, 10.0)
+        snap = sm.update(0, 0, False, 13.5)
+        self.assertEqual(snap.service_state, ServiceState.AVAILABLE.value)
+
+    def test_belongings_keep_table_occupied_after_guests_leave(self):
+        sm = self._make_bootstrapped_sm(departure_confirm_seconds=3.0)
+        sm.update(2, 0, False, 5.0)
+        sm.update(2, 0, False, 7.0)
+        sm.update(2, 1, True, 10.0)
+        sm.update(2, 1, True, 14.0)
+        sm.update(2, 0, True, 17.0)  # DINING
+
+        # Guests leave, but belongings remain -> must stay DINING (not NEEDS_CLEANING)
+        sm.update(0, 0, True, 20.0, has_belongings=True)
+        snap = sm.update(0, 0, True, 30.0, has_belongings=True)
+        self.assertEqual(snap.service_state, ServiceState.DINING.value)
+        self.assertTrue(snap.has_belongings)
+
+        # Belongings removed at t=31.0 -> departure confirmed at t=34.0
+        sm.update(0, 0, True, 31.0, has_belongings=False)
+        snap = sm.update(0, 0, True, 34.5, has_belongings=False)
+        self.assertEqual(snap.service_state, ServiceState.NEEDS_CLEANING.value)
+
 
 class ServiceZoneGeometryTests(unittest.TestCase):
     def test_expand_polygon_expands_outward(self):

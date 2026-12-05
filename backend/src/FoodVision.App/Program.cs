@@ -17,6 +17,9 @@ builder.Services.AddOrdersApplication();
 builder.Services.AddHandlers(typeof(FoodVision.Tables.Application.Features.GetTableZonesHandler).Assembly);
 builder.Services.AddHandlers(typeof(FoodVision.Orders.Application.Features.OpenOrderHandler).Assembly);
 builder.Services.AddSingleton<PlatformStateStore>();
+builder.Services.AddSingleton<RealtimeEventsHub>();
+builder.Services.AddHttpClient("notifications");
+builder.Services.AddSingleton<NotificationService>();
 builder.Services.AddHttpClient<AnalyticsClient>(client =>
 {
     var baseUrl = builder.Configuration["Analytics:BaseUrl"] ?? "http://localhost:5000";
@@ -37,6 +40,10 @@ using (var scope = app.Services.CreateScope())
 }
 app.UseWebSockets();
 app.UseCors();
+app.Map("/api/ws/events", async (HttpContext ctx, RealtimeEventsHub hub) =>
+{
+    await hub.HandleWebSocketAsync(ctx);
+});
 app.MapControllers();
 app.MapGet("/health", () => Results.Ok(new { status = "ready" }));
 app.Run();

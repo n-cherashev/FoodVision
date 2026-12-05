@@ -8,4 +8,7 @@ public sealed record TableZoneDto(
     int Capacity,
     IReadOnlyList<TablePointDto> DisplayPolygon,
     IReadOnlyList<TablePointDto> CountingPolygon,
-    bool IsActive = true);
+    bool IsActive = true,
+    string ZoneType = "table",
+    string? Role = null,
+    string? CameraId = null);

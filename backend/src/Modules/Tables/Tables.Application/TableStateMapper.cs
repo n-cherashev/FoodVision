@@ -46,6 +46,7 @@ public static class TableStateMapper
             evt.Description,
             evt.ActionId,
             evt.Version,
-            evt.CreatedAt);
+            evt.CreatedAt,
+            evt.ClipUrl);
     }
 }

@@ -3,10 +3,7 @@ name: Frontend demo · GitHub Pages
 on:
   push:
     branches:
-      - feat/frontend-demo-pages
-    paths:
-      - frontend/**
-      - .github/workflows/frontend-demo-pages.yml
+      - master
   workflow_dispatch:
 
 permissions:
@@ -28,10 +25,10 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
@@ -41,8 +38,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build frontend
+      - name: Build frontend static bundle
         working-directory: frontend
+        env:
+          VITE_STATIC_MODE: "true"
         run: npm run build
 
       - name: Configure GitHub Pages

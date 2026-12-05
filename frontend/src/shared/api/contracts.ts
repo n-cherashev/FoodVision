@@ -43,6 +43,8 @@ export interface TablePointDto {
   y: number;
 }
 
+export type ZoneType = "table" | "standing_hall" | "staff_post" | "rest_zone";
+
 export interface TableZoneDto {
   id: string;
   name: string;
@@ -50,6 +52,9 @@ export interface TableZoneDto {
   displayPolygon: TablePointDto[];
   countingPolygon: TablePointDto[];
   isActive?: boolean;
+  zoneType?: ZoneType;
+  role?: string | null;
+  cameraId?: string | null;
 }
 
 export interface Camera {
@@ -60,12 +65,17 @@ export interface Camera {
   modules: ModuleId[];
   zone: string;
   scenarioId: string;
+  sourceType?: "mp4" | "rtsp" | "http";
+  streamUrl?: string;
   status?: CameraStatus;
   videoFilename?: string;
   zonesCount?: number;
   videoTime?: number;
   durationSeconds?: number;
   error?: string | null;
+  dataFreshness?: "Fresh" | "Stale" | "NoData";
+  qualityStatus?: "ok" | "degraded" | "critical" | "unknown";
+  qualityIssues?: string[];
 }
 
 export interface TableTimelineStep {
@@ -80,6 +90,7 @@ export interface TableEntity {
   code: string;
   venue: VenueId;
   camera: string;
+  sessionId?: string;
   state: PhysicalTableState;
   guests: number;
   capacity: number;
@@ -88,11 +99,14 @@ export interface TableEntity {
   foodMinutes: number;
   billMinutes: number;
   dishesDetected: boolean;
+  hasBelongings?: boolean;
   staffAtTable: boolean;
   staffVisitsCount: number;
   waitingSeconds: number;
   occupancySeconds: number | null;
   firstContactSeconds: number | null;
+  videoFreshness?: string;
+  ordersFreshness?: string;
   timeline: TableTimelineStep[];
 }
 
@@ -112,6 +126,7 @@ export interface VideoScenarioEvent {
   icon: IconName;
   color: "amber" | "red" | "blue";
   description: string;
+  clipUrl?: string | null;
 }
 
 export interface VideoScenario {
@@ -129,6 +144,9 @@ export interface VideoScenario {
   zonesCount?: number;
   videoTime?: number;
   cameraError?: string | null;
+  dataFreshness?: "Fresh" | "Stale" | "NoData";
+  qualityStatus?: "ok" | "degraded" | "critical" | "unknown";
+  qualityIssues?: string[];
   posterUrl: string;
   totalSeats: number;
   evaluateAt: (
@@ -137,11 +155,28 @@ export interface VideoScenario {
   ) => {
     tables: TableEntity[];
     seatedGuests: number;
+    standingGuests?: number;
+    totalGuests?: number;
     staffAtTables: number;
     avgApproachMinutes: number;
     avgCleaningMinutes: number;
     events: VideoScenarioEvent[];
   };
+}
+
+export interface StaffPostSummary {
+  venue: VenueId;
+  sessionId: string;
+  zoneName: string;
+  zoneType: "staff_post" | "rest_zone";
+  role: string;
+  presentNow: boolean;
+  presencePct: number;
+  presentSeconds: number;
+  absentSeconds: number;
+  phoneSeconds: number;
+  phoneIncidents: number;
+  incidentsCount: number;
 }
 
 export interface StaffMember {
@@ -179,6 +214,76 @@ export interface OperationalEvent {
   color: "amber" | "red" | "blue";
   description: string;
   seekSeconds?: number;
+  clipUrl?: string | null;
+}
+
+export interface ShiftForecastHour {
+  hour: number;
+  label: string;
+  expectedAvgGuests: number;
+  expectedPeakGuests: number;
+  expectedOccupancyPct: number;
+  loadZone: "peak" | "normal" | "low" | "no_data";
+  waiters: number;
+  hostess: number;
+  bartenders: number;
+  totalStaff: number;
+  hasData: boolean;
+}
+
+export interface ShiftHalfSummary {
+  title: string;
+  range: string;
+  peakGuests: number;
+  avgGuests: number;
+  waiters: number;
+  hostess: number;
+  bartenders: number;
+  totalStaff: number;
+}
+
+export interface ShiftForecastResponse {
+  date: string;
+  dayOfWeek: string;
+  restaurant: string;
+  norm: number;
+  minWaiters: number;
+  totalCapacity: number;
+  historyDaysCount: number;
+  usedSameWeekdayOnly: boolean;
+  peakGuests: number;
+  recommendedRoles: {
+    waiters: number;
+    hostess: number;
+    bartenders: number;
+    total: number;
+  };
+  halfShifts: ShiftHalfSummary[];
+  peakIntervals: Array<{
+    hour: number;
+    label: string;
+    expectedPeakGuests: number;
+    occupancyPct: number;
+    recommendedWaiters: number;
+  }>;
+  lowLoadIntervals: Array<{
+    hour: number;
+    label: string;
+    expectedPeakGuests: number;
+    occupancyPct: number;
+    recommendedWaiters: number;
+  }>;
+  hours: ShiftForecastHour[];
+}
+
+export interface NotificationSettings {
+  enabled: boolean;
+  notifySlaOverdue: boolean;
+  notifyCleaningOverdue: boolean;
+  notifyStaffIncidents: boolean;
+  telegramBotToken: string;
+  telegramChatId: string;
+  webhookUrl: string;
 }
 
 export interface EventReview {

@@ -7,6 +7,7 @@ import { EventsPage } from "@/pages/EventsPage";
 import { ReportsPage } from "@/pages/ReportsPage";
 import { ForecastPage } from "@/pages/ForecastPage";
 import { SettingsPage } from "@/pages/SettingsPage";
+import { StaffPage } from "@/pages/StaffPage";
 
 export function AppRouter() {
   return (
@@ -17,7 +18,7 @@ export function AppRouter() {
         <Route path="/tables" element={<ModuleEntryPage moduleId="tables" />} />
         <Route path="/service" element={<ModuleEntryPage moduleId="service" />} />
         <Route path="/occupancy" element={<ModuleEntryPage moduleId="occupancy" />} />
-        <Route path="/staff" element={<Navigate to="/home" replace />} />
+        <Route path="/staff" element={<StaffPage />} />
         <Route path="/events" element={<EventsPage />} />
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/forecast" element={<ForecastPage />} />

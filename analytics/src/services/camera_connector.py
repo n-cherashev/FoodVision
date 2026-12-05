@@ -16,7 +16,14 @@ from ultralytics import YOLO
 
 from config import get_demo_videos_dir, settings
 from dashboard import RestaurantDashboard, _format_duration
-from database.repository import load_active_zones, load_platform_rules, sync_tables
+from database.repository import (
+    delete_camera_in_db,
+    load_active_zones,
+    load_cameras_from_db,
+    load_platform_rules,
+    sync_tables,
+    upsert_camera_in_db,
+)
 from services.dish_detector import DishDetector
 from services.table_detector import TableDetector
 from services.video_processor import VideoProcessor
@@ -33,7 +40,9 @@ class MockCameraSpec:
     code: str
     name: str
     venue_name: str
-    video_filename: str
+    video_filename: str = ""
+    source_type: str = "mp4"  # mp4 | rtsp | http
+    stream_url: str = ""
 
     @property
     def key(self) -> str:
@@ -42,6 +51,10 @@ class MockCameraSpec:
     @property
     def session_id(self) -> str:
         return f"{self.venue_id}-{self.camera_id}"
+
+    @property
+    def is_live_stream(self) -> bool:
+        return self.source_type in ("rtsp", "http") and bool(self.stream_url)
 
 
 DEFAULT_MOCK_CAMERAS: tuple[MockCameraSpec, ...] = (
@@ -85,6 +98,8 @@ class CameraRuntimeState:
             "occupied_tables": 0,
             "occupancy_rate": 0.0,
             "seated_guests": 0,
+            "standing_guests": 0,
+            "total_guests": 0,
             "total_capacity": 0,
             "capacity_rate": 0.0,
             "staff_at_tables": 0,
@@ -101,34 +116,115 @@ class CameraRuntimeState:
 
 
 class AsyncMockCameraConnectorManager:
-    """Manages concurrent async CV pipelines for the pre-configured mock cameras."""
+    """Manages concurrent async CV pipelines for MP4 and RTSP/HTTP cameras backed by DB."""
 
-    def __init__(self, specs: tuple[MockCameraSpec, ...] = DEFAULT_MOCK_CAMERAS):
-        self._specs: dict[str, MockCameraSpec] = {s.key: s for s in specs}
+    def __init__(self, specs: tuple[MockCameraSpec, ...] | None = None):
+        if specs is not None:
+            resolved_specs = list(specs)
+        else:
+            resolved_specs = self._load_or_seed_specs()
+
+        self._specs: dict[str, MockCameraSpec] = {s.key: s for s in resolved_specs}
         self._states: dict[str, CameraRuntimeState] = {}
-        for spec in specs:
+        for spec in resolved_specs:
             state = CameraRuntimeState(spec=spec)
             self._probe_video_metadata(state)
             self._states[spec.key] = state
 
-        self._executor = ThreadPoolExecutor(max_workers=max(2, len(specs) * 2), thread_name_prefix="cam-cv")
+        self._executor = ThreadPoolExecutor(max_workers=max(4, len(resolved_specs) * 2), thread_name_prefix="cam-cv")
         self._predict_lock = threading.Lock()
+        self._detect_lock = threading.Lock()
         self._model_lock = threading.Lock()
         self._pose_model: YOLO | None = None
         self._dish_detector: DishDetector | None = None
         self._table_detector: TableDetector | None = None
+
+    @staticmethod
+    def _load_or_seed_specs() -> list[MockCameraSpec]:
+        db_rows = load_cameras_from_db()
+        if db_rows:
+            return [
+                MockCameraSpec(
+                    venue_id=r["venue_id"],
+                    camera_id=r["camera_id"],
+                    code=r["code"],
+                    name=r["name"],
+                    venue_name=r["venue_name"],
+                    video_filename=r["video_filename"],
+                    source_type=r["source_type"],
+                    stream_url=r["stream_url"],
+                )
+                for r in db_rows
+            ]
+        for s in DEFAULT_MOCK_CAMERAS:
+            upsert_camera_in_db({
+                "id": s.key,
+                "venue_id": s.venue_id,
+                "camera_id": s.camera_id,
+                "code": s.code,
+                "name": s.name,
+                "venue_name": s.venue_name,
+                "source_type": s.source_type,
+                "stream_url": s.stream_url,
+                "video_filename": s.video_filename,
+            })
+        return list(DEFAULT_MOCK_CAMERAS)
+
+    def upsert_camera(self, spec: MockCameraSpec) -> dict:
+        upsert_camera_in_db({
+            "id": spec.key,
+            "venue_id": spec.venue_id,
+            "camera_id": spec.camera_id,
+            "code": spec.code,
+            "name": spec.name,
+            "venue_name": spec.venue_name,
+            "source_type": spec.source_type,
+            "stream_url": spec.stream_url,
+            "video_filename": spec.video_filename,
+        })
+        self._specs[spec.key] = spec
+        existing = self._states.get(spec.key)
+        if existing is not None:
+            existing.spec = spec
+            self._probe_video_metadata(existing)
+        else:
+            st = CameraRuntimeState(spec=spec)
+            self._probe_video_metadata(st)
+            self._states[spec.key] = st
+        return self.get_camera_summary(spec.venue_id, spec.camera_id)
+
+    async def remove_camera(self, venue_id: str, camera_id: str) -> None:
+        key = f"{venue_id}:{camera_id}"
+        if key in self._states:
+            await self.stop_camera(venue_id, camera_id)
+            self._states.pop(key, None)
+        self._specs.pop(key, None)
+        delete_camera_in_db(venue_id, camera_id)
+
+    def resolve_source_target(self, spec: MockCameraSpec) -> str:
+        if spec.is_live_stream:
+            return spec.stream_url
+        return str(self.resolve_video_path(spec))
 
     def resolve_video_path(self, spec: MockCameraSpec) -> Path:
         demo_dir = get_demo_videos_dir()
         candidate = demo_dir / spec.video_filename
         if candidate.exists():
             return candidate
+        videos_dir = Path(settings.VIDEO_PATH).parent
+        v_candidate = videos_dir / spec.video_filename
+        if v_candidate.exists():
+            return v_candidate
         fallback = Path(settings.VIDEO_PATH)
         if fallback.name == spec.video_filename and fallback.exists():
             return fallback
         return candidate
 
     def _probe_video_metadata(self, state: CameraRuntimeState) -> None:
+        if state.spec.is_live_stream:
+            state.fps = 25.0
+            state.duration_seconds = 0.0
+            return
         path = self.resolve_video_path(state.spec)
         if not path.exists():
             return
@@ -176,7 +272,11 @@ class AsyncMockCameraConnectorManager:
         items = []
         for state in self._states.values():
             spec = state.spec
-            zones = load_active_zones(restaurant_id=spec.venue_id, fallback_to_file=False)
+            zones = load_active_zones(
+                restaurant_id=spec.venue_id,
+                fallback_to_file=False,
+                camera_id=spec.camera_id,
+            )
             video_path = self.resolve_video_path(spec)
             items.append({
                 "venueId": spec.venue_id,
@@ -185,8 +285,10 @@ class AsyncMockCameraConnectorManager:
                 "code": spec.code,
                 "name": spec.name,
                 "sessionId": spec.session_id,
+                "sourceType": spec.source_type,
+                "streamUrl": spec.stream_url,
                 "videoFilename": spec.video_filename,
-                "videoAvailable": video_path.exists(),
+                "videoAvailable": spec.is_live_stream or video_path.exists(),
                 "durationSeconds": state.duration_seconds,
                 "fps": round(state.fps, 2),
                 "frameWidth": state.frame_width,
@@ -195,23 +297,33 @@ class AsyncMockCameraConnectorManager:
                 "error": state.error,
                 "videoTime": round(state.video_time, 2),
                 "zonesCount": len(zones),
+                "dataFreshness": state.latest_status.get(
+                    "data_freshness", "Fresh" if state.status == "running" else "NoData"
+                ),
+                "qualityStatus": state.latest_status.get("quality_status", "unknown"),
+                "qualityIssues": state.latest_status.get("quality_issues", []),
+                "processingFps": state.latest_status.get("processing_fps", 0.0),
                 "latestStatus": dict(state.latest_status),
             })
         return items
 
     def get_frame_at_sync(self, venue_id: str, camera_id: str, seconds: float | None = None) -> tuple[np.ndarray | None, float]:
         state = self.get_state(venue_id, camera_id)
-        if seconds is None and state.latest_raw_frame is not None:
+        if (seconds is None or state.spec.is_live_stream) and state.latest_raw_frame is not None:
             return state.latest_raw_frame.copy(), state.video_time
 
-        path = self.resolve_video_path(state.spec)
-        if not path.exists():
+        source_target = self.resolve_source_target(state.spec)
+        if not state.spec.is_live_stream and not Path(source_target).exists():
             return None, 0.0
 
-        cap = cv2.VideoCapture(str(path))
+        cap = cv2.VideoCapture(source_target)
         if not cap.isOpened():
             return None, 0.0
         try:
+            if state.spec.is_live_stream:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                ret, frame = cap.read()
+                return (frame if ret else None), 0.0
             fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
             if not np.isfinite(fps) or fps <= 0:
                 fps = 25.0
@@ -253,13 +365,17 @@ class AsyncMockCameraConnectorManager:
             await self.reload_camera_zones(venue_id, camera_id)
             return self.get_camera_summary(venue_id, camera_id)
 
-        zones = load_active_zones(restaurant_id=venue_id, fallback_to_file=False)
+        zones = load_active_zones(
+            restaurant_id=venue_id,
+            fallback_to_file=False,
+            camera_id=camera_id,
+        )
         if not zones:
             raise ValueError(f"Зоны столов для ресторана '{venue_id}' ещё не заданы и не сохранены в БД.")
 
-        video_path = self.resolve_video_path(state.spec)
-        if not video_path.exists():
-            raise FileNotFoundError(f"Видео файл '{video_path}' не найден для камеры {state.spec.key}")
+        source_target = self.resolve_source_target(state.spec)
+        if not state.spec.is_live_stream and not Path(source_target).exists():
+            raise FileNotFoundError(f"Видео файл '{source_target}' не найден для камеры {state.spec.key}")
 
         state.status = "starting"
         state.error = None
@@ -273,7 +389,12 @@ class AsyncMockCameraConnectorManager:
         loop = asyncio.get_running_loop()
 
         def _init_processor() -> VideoProcessor:
-            pose_model, dish_detector = self._get_shared_models()
+            pose_model, shared_dish = self._get_shared_models()
+            # Give each camera its own DishDetector state (history + baseline) while sharing heavy weights.
+            cam_dish_detector = DishDetector(
+                shared_model=shared_dish.model,
+                shared_custom_model=shared_dish.custom_model,
+            )
             sync_tables([(z["name"], z["max"]) for z in zones])
             rules = load_platform_rules()
             approach_min = rules.get("approach")
@@ -282,14 +403,34 @@ class AsyncMockCameraConnectorManager:
                 if isinstance(approach_min, (int, float)) and approach_min > 0
                 else float(settings.SLA_WAIT_SECONDS)
             )
+            off_min = rules.get("off")
+            break_min = rules.get("break")
+            phone_min = rules.get("phone")
             proc = VideoProcessor(
-                dish_detector=dish_detector,
+                dish_detector=cam_dish_detector,
                 restaurant_id=venue_id,
+                camera_id=camera_id,
                 session_id=state.spec.session_id,
                 zones_config=zones,
                 pose_model=pose_model,
                 predict_lock=self._predict_lock,
+                detect_lock=self._detect_lock,
                 sla_wait_seconds=sla_wait,
+                post_off_limit_seconds=(
+                    float(off_min) * 60.0
+                    if isinstance(off_min, (int, float)) and off_min > 0
+                    else None
+                ),
+                post_break_limit_seconds=(
+                    float(break_min) * 60.0
+                    if isinstance(break_min, (int, float)) and break_min > 0
+                    else None
+                ),
+                post_phone_seconds=(
+                    float(phone_min) * 60.0
+                    if isinstance(phone_min, (int, float)) and phone_min > 0
+                    else None
+                ),
             )
             proc.begin_run()
             frame0, _ = self.get_frame_at_sync(venue_id, camera_id, 0.0)
@@ -298,7 +439,10 @@ class AsyncMockCameraConnectorManager:
             return proc
 
         state.processor = await loop.run_in_executor(self._executor, _init_processor)
-        state.task = asyncio.create_task(self._run_camera_loop(state, video_path), name=f"camera-{state.spec.key}")
+        state.task = asyncio.create_task(
+            self._run_camera_loop(state, Path(source_target) if not state.spec.is_live_stream else source_target),
+            name=f"camera-{state.spec.key}",
+        )
         return self.get_camera_summary(venue_id, camera_id)
 
     async def stop_camera(self, venue_id: str, camera_id: str) -> dict:
@@ -323,7 +467,11 @@ class AsyncMockCameraConnectorManager:
 
     async def reload_camera_zones(self, venue_id: str, camera_id: str) -> int:
         state = self.get_state(venue_id, camera_id)
-        zones = load_active_zones(restaurant_id=venue_id, fallback_to_file=False)
+        zones = load_active_zones(
+            restaurant_id=venue_id,
+            fallback_to_file=False,
+            camera_id=camera_id,
+        )
         if state.processor is not None and zones:
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(self._executor, state.processor.reload_zones, zones)
@@ -367,6 +515,12 @@ class AsyncMockCameraConnectorManager:
             "videoTime": round(state.video_time, 2),
             "durationSeconds": state.duration_seconds,
             "zonesCount": len(zones),
+            "dataFreshness": state.latest_status.get(
+                "data_freshness", "Fresh" if state.status == "running" else "NoData"
+            ),
+            "qualityStatus": state.latest_status.get("quality_status", "unknown"),
+            "qualityIssues": state.latest_status.get("quality_issues", []),
+            "processingFps": state.latest_status.get("processing_fps", 0.0),
             "latestStatus": dict(state.latest_status),
         }
 
@@ -397,7 +551,7 @@ class AsyncMockCameraConnectorManager:
             if chunk is not None:
                 yield chunk
 
-    async def _run_camera_loop(self, state: CameraRuntimeState, video_path: Path) -> None:
+    async def _run_camera_loop(self, state: CameraRuntimeState, video_source: Path | str) -> None:
         assert state.processor is not None
         assert state.stop_event is not None
         assert state.frame_condition is not None
@@ -406,12 +560,18 @@ class AsyncMockCameraConnectorManager:
         processor = state.processor
         cap: cv2.VideoCapture | None = None
         video_time = 0.0
+        is_live = state.spec.is_live_stream
+        source_str = str(video_source)
 
         def _open_capture():
-            c = cv2.VideoCapture(str(video_path))
+            c = cv2.VideoCapture(source_str)
             if not c.isOpened():
-                raise RuntimeError(f"Could not open video file: {video_path}")
-            fps = sv.VideoInfo.from_video_path(str(video_path)).fps
+                raise RuntimeError(f"Could not open video source: {source_str}")
+            if is_live:
+                c.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                fps = float(c.get(cv2.CAP_PROP_FPS) or 25.0)
+            else:
+                fps = sv.VideoInfo.from_video_path(source_str).fps
             return c, (float(fps) if fps and np.isfinite(fps) and fps > 0 else 25.0)
 
         def _step_frame(
@@ -422,40 +582,50 @@ class AsyncMockCameraConnectorManager:
             use_pts: bool,
             last_pts_ms: float | None,
             frames_to_advance: int,
+            live_elapsed: float,
         ):
             restarted = False
-            if frames_to_advance > 1:
-                for _ in range(frames_to_advance - 1):
-                    if not c.grab():
-                        c.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                        frame_index = 0
-                        last_pts_ms = None
-                        restarted = True
-                        processor.end_run(last_clip_time)
-                        processor.begin_run()
-                        break
-                    frame_index += 1
-
-            ret, frame = c.read()
-            if not ret:
-                c.set(cv2.CAP_PROP_POS_FRAMES, 0)
-                frame_index = 0
-                last_pts_ms = None
-                restarted = True
-                processor.end_run(last_clip_time)
-                processor.begin_run()
+            if is_live:
+                # Drain buffered frames on live RTSP/HTTP stream so latency stays low.
+                for _ in range(min(3, max(0, frames_to_advance - 1))):
+                    c.grab()
                 ret, frame = c.read()
                 if not ret:
                     return None
+                clip_time = live_elapsed
+            else:
+                if frames_to_advance > 1:
+                    for _ in range(frames_to_advance - 1):
+                        if not c.grab():
+                            c.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                            frame_index = 0
+                            last_pts_ms = None
+                            restarted = True
+                            processor.end_run(last_clip_time)
+                            processor.begin_run()
+                            break
+                        frame_index += 1
 
-            clip_time = frame_index / timeline_fps
-            if use_pts:
-                pts_ms = c.get(cv2.CAP_PROP_POS_MSEC)
-                if np.isfinite(pts_ms) and pts_ms >= 0 and (last_pts_ms is None or pts_ms > last_pts_ms):
-                    last_pts_ms = pts_ms
-                    clip_time = pts_ms / 1000.0
-                else:
-                    use_pts = False
+                ret, frame = c.read()
+                if not ret:
+                    c.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    frame_index = 0
+                    last_pts_ms = None
+                    restarted = True
+                    processor.end_run(last_clip_time)
+                    processor.begin_run()
+                    ret, frame = c.read()
+                    if not ret:
+                        return None
+
+                clip_time = frame_index / timeline_fps
+                if use_pts:
+                    pts_ms = c.get(cv2.CAP_PROP_POS_MSEC)
+                    if np.isfinite(pts_ms) and pts_ms >= 0 and (last_pts_ms is None or pts_ms > last_pts_ms):
+                        last_pts_ms = pts_ms
+                        clip_time = pts_ms / 1000.0
+                    else:
+                        use_pts = False
             current_time = clip_time
 
             raw_copy = frame.copy()
@@ -529,12 +699,14 @@ class AsyncMockCameraConnectorManager:
             logger.info(
                 "Async camera loop started: %s (%s @ %.1f fps, stream=%.1f fps, async_cv=%s)",
                 state.spec.key,
-                video_path.name,
+                source_str,
                 timeline_fps,
                 stream_fps,
                 processor.async_inference,
             )
 
+            live_start_wall = time.monotonic()
+            reconnect_attempts = 0
             while not state.stop_event.is_set():
                 now_wall = time.monotonic()
                 if loop_wall_start is None:
@@ -554,9 +726,18 @@ class AsyncMockCameraConnectorManager:
                     use_pts,
                     last_pts_ms,
                     frames_to_advance,
+                    now_wall - live_start_wall,
                 )
                 if step_result is None:
+                    if is_live and reconnect_attempts < 5 and not state.stop_event.is_set():
+                        reconnect_attempts += 1
+                        logger.warning("Live stream %s dropped; reconnecting (%d/5)", state.spec.key, reconnect_attempts)
+                        await loop.run_in_executor(self._executor, cap.release)
+                        await asyncio.sleep(min(4.0, 0.5 * reconnect_attempts))
+                        cap, timeline_fps = await loop.run_in_executor(self._executor, _open_capture)
+                        continue
                     break
+                reconnect_attempts = 0
 
                 (
                     restarted,
@@ -627,8 +808,9 @@ class AsyncMockCameraConnectorManager:
             count = stats["table_counts"].get(tid, 0)
             svc = table_services.get(tid, {})
             service_state = svc.get("service_state", "dining" if count > 0 else "available")
-            is_occ = count > 0 or service_state in ("waiting_service", "alert_overdue", "serviced", "dining")
-            if count > 0:
+            has_belongings = bool(svc.get("has_belongings", False))
+            is_occ = count > 0 or has_belongings or service_state in ("waiting_service", "alert_overdue", "serviced", "dining")
+            if count > 0 or has_belongings:
                 occupied_count += 1
             if service_state == "alert_overdue":
                 alerts_count += 1
@@ -654,6 +836,7 @@ class AsyncMockCameraConnectorManager:
                 "staff_visits_count": int(svc.get("staff_visits_count", 0)),
                 "staff_at_table": bool(svc.get("staff_at_table", False)),
                 "dishes_detected": bool(svc.get("dishes_detected", False)),
+                "has_belongings": has_belongings,
                 "pre_existing_service": bool(svc.get("pre_existing_service", False)),
                 "needs_cleaning_seconds": round(needs_cleaning_sec, 1),
                 "cleaning_seconds": round(cleaning_sec, 1),
@@ -668,9 +851,17 @@ class AsyncMockCameraConnectorManager:
             "occupied_tables": occupied_count,
             "occupancy_rate": occ_rate,
             "seated_guests": stats["seated_guests"],
+            "standing_guests": int(stats.get("standing_guests", 0)),
+            "total_guests": int(stats.get("total_guests", stats["seated_guests"])),
+            "standing_hall_counts": dict(stats.get("standing_hall_counts", {})),
             "total_capacity": total_capacity,
             "capacity_rate": cap_rate,
             "staff_at_tables": int(stats.get("staff_at_tables", 0)),
+            "staff_posts": list(stats.get("staff_posts", [])),
+            "data_freshness": stats.get("data_freshness", "Fresh"),
+            "quality_status": stats.get("quality_status", "ok"),
+            "quality_issues": list(stats.get("quality_issues", [])),
+            "processing_fps": float(stats.get("processing_fps", 0.0)),
             "alerts_count": alerts_count,
             "video_time": round(video_time, 1),
             "video_time_formatted": _format_duration(video_time),

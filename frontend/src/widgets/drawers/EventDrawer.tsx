@@ -5,6 +5,7 @@ import type {
   OperationalEvent,
   VideoScenario,
 } from "@/shared/api/contracts";
+import { apiUrl } from "@/shared/api/backendClient";
 import { getVenueName } from "@/shared/mocks/directory";
 import { ModalDialog } from "@/shared/ui/Dialog";
 import { Icon } from "@/shared/ui/Icon";
@@ -92,6 +93,23 @@ export function EventDrawer({
                 <strong>{modules[event.module].name}</strong>
               </div>
             </div>
+
+            {event.clipUrl ? (
+              <div className="detail-section" style={{ marginBottom: 16 }}>
+                <h3>Сохранённый видеоэпизод события</h3>
+                <video
+                  key={event.clipUrl}
+                  src={apiUrl(event.clipUrl)}
+                  controls
+                  playsInline
+                  preload="metadata"
+                  style={{ width: "100%", borderRadius: 10, background: "#111" }}
+                />
+                <p className="small muted" style={{ marginTop: 6 }}>
+                  Фрагмент (до и после момента события), сохранённый кольцевым буфером аналитики.
+                </p>
+              </div>
+            ) : null}
 
             <CameraVideoPanel
               key={event.id}

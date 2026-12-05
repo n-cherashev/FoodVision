@@ -3,6 +3,7 @@ import type { VenueId } from "@/shared/api/contracts";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { FilterBar } from "@/shared/ui/FilterBar";
+import { DataFreshnessBanner } from "@/shared/ui/DataFreshnessBanner";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
 import { StatStrip } from "@/shared/ui/StatCard";
@@ -42,7 +43,16 @@ export function OccupancyPage() {
   const hourFilter = params.get("hour") ?? "";
   const activeCamera = cameras.find((c) => c.id === params.get("camera")) ?? cameras[0];
   const totalCap = Math.max(1, evaluation.tables.reduce((s, t) => s + t.capacity, 0));
+  const standingGuests = evaluation.standingGuests ?? 0;
+  const totalGuests = evaluation.totalGuests ?? evaluation.seatedGuests + standingGuests;
   const occPct = evaluation.tables.length > 0 ? Math.round((evaluation.seatedGuests / totalCap) * 100) : 0;
+
+  const activeHourly = hourlyPoints.filter((p) => p.hasData);
+  const maxHourlyPeak = Math.max(0, ...activeHourly.map((p) => p.maxGuests));
+  const peakHours = activeHourly.filter(
+    (p) => p.occupancyPct >= 70 || (maxHourlyPeak > 0 && p.maxGuests >= Math.ceil(maxHourlyPeak * 0.8))
+  );
+  const lowLoadHours = activeHourly.filter((p) => p.occupancyPct <= 25);
 
   const selectedHourPoint = hourFilter
     ? hourlyPoints.find((p) => String(p.hour) === hourFilter) ?? null
@@ -102,6 +112,13 @@ export function OccupancyPage() {
         </Link>
       </div>
 
+      <DataFreshnessBanner
+        camera={activeCamera}
+        dataFreshness={scenario.dataFreshness}
+        qualityStatus={scenario.qualityStatus}
+        qualityIssues={scenario.qualityIssues}
+      />
+
       <FilterBar onReset={() => go("occupancy", { camera: activeCamera?.id ?? "hall-01" })}>
         <label className="field">
           Камера
@@ -139,8 +156,11 @@ export function OccupancyPage() {
         items={[
           {
             label: "Гостей в зале",
-            value: evaluation.seatedGuests,
-            sub: `На ${formatVideoSeconds(currentTime)} ролика`,
+            value: totalGuests,
+            sub:
+              standingGuests > 0
+                ? `За столами: ${evaluation.seatedGuests} · стоящих/бар: ${standingGuests}`
+                : `На ${formatVideoSeconds(currentTime)} ролика`,
           },
           {
             label: "Посадочных мест занято",
@@ -190,6 +210,28 @@ export function OccupancyPage() {
                     : `Час ${hourFilter}:00: наблюдений не зафиксировано.`}
                 </span>
               </p>
+            ) : null}
+            {activeHourly.length > 0 ? (
+              <div className="stack" style={{ marginTop: 12, gap: 8 }}>
+                <p className="insight-line">
+                  <Icon name="alert" />
+                  <span>
+                    <strong>Пики загрузки:</strong>{" "}
+                    {peakHours.length > 0
+                      ? peakHours.map((p) => `${p.label} (${p.maxGuests} г.)`).join(", ")
+                      : "выраженных пиков за период не выявлено"}
+                  </span>
+                </p>
+                <p className="insight-line">
+                  <Icon name="info" />
+                  <span>
+                    <strong>Провалы загрузки:</strong>{" "}
+                    {lowLoadHours.length > 0
+                      ? lowLoadHours.map((p) => `${p.label} (${p.occupancyPct}%)`).join(", ")
+                      : "интервалов с низкой загрузкой (≤25%) не зафиксировано"}
+                  </span>
+                </p>
+              </div>
             ) : null}
           </div>
         </Panel>

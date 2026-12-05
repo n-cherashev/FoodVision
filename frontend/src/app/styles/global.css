@@ -3063,3 +3063,32 @@ small,.small {
     grid-template-columns: 1fr;
   }
 }
+
+.nav a .count.is-critical {
+  background:var(--red);
+  color:#fff;
+  font-weight:700;
+}
+.bell.has-critical {
+  color:var(--red);
+  animation:bellPulse 2s infinite;
+}
+.bell .bell-badge-num {
+  position:absolute;
+  top:2px;
+  right:2px;
+  min-width:16px;
+  height:16px;
+  padding:0 4px;
+  border-radius:999px;
+  background:var(--red);
+  color:#fff;
+  font-size:.68rem;
+  font-weight:700;
+  line-height:16px;
+  text-align:center;
+}
+@keyframes bellPulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.35); }
+  50% { box-shadow: 0 0 0 6px rgba(239, 68, 68, 0); }
+}

@@ -32,6 +32,7 @@ export function AppLayout() {
     allTables,
     allEvents,
     saveReview,
+    confirmCleaning,
     activeModal,
     openPeriodModal,
     openAssistantModal,
@@ -49,6 +50,9 @@ export function AppLayout() {
 
   const newEventsCount = allEvents.filter(
     (e) => getEventReviewStatus(e.id, reviews) === "new"
+  ).length;
+  const criticalAlertsCount = allEvents.filter(
+    (e) => e.color === "red" && getEventReviewStatus(e.id, reviews) === "new"
   ).length;
 
   const activeTable =
@@ -86,11 +90,13 @@ export function AppLayout() {
         venuesCount={venues.length}
         backendConnected={backendConnected}
         newEventsCount={newEventsCount}
+        criticalAlertsCount={criticalAlertsCount}
       />
 
       <Topbar
         venues={venues}
         hasNewEvents={newEventsCount > 0}
+        criticalAlertsCount={criticalAlertsCount}
         onOpenMenu={() => setMenuOpen((prev) => !prev)}
         onOpenPeriod={openPeriodModal}
       />
@@ -117,6 +123,7 @@ export function AppLayout() {
         onTimeChange={(sec) => {
           if (activeTable) setVideoTime(activeTable.venue, sec);
         }}
+        onConfirmCleaning={confirmCleaning}
         onClose={closeModal}
       />
 

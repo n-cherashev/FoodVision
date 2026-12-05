@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import replace
 import threading
 import time
 from typing import Any, cast
@@ -18,18 +19,34 @@ from database.repository import (
     insert_occupancy_snapshot,
     load_active_zones,
     sync_session_service_metrics,
+    sync_staff_post_stats,
     sync_table_state,
 )
 from filters.standing_filter import StandingFilter
-from services.dish_detector import DishDetector
+from services.belongings_detector import BELONGINGS_COCO_CLASS_IDS, BelongingsDetector
+from services.clip_recorder import ClipRecorder
+from services.dish_detector import DISH_COCO_CLASS_IDS, DishDetector
 from services.occupancy_service import OccupancyService
-from services.table_state_machine import TableServiceStateMachine
+from services.phone_detector import PostPhoneDetector
+from services.post_monitor import PostPresenceEvent, PostPresenceMonitor
+from services.stream_quality import StreamQualityMonitor
+from services.table_state_machine import ServiceTransitionEvent, TableServiceStateMachine
+from services.waiter_tracker import PersonByteTracker, WaiterApproachFilter
 from utils.device import (
     configure_torch_threads,
     resolve_device,
     resolve_half,
     select_predict_device,
 )
+
+_CLIP_EVENT_TYPES: frozenset[str] = frozenset({
+    "SlaOverdue",
+    "CleaningRequired",
+    "PostUnattended",
+    "BreakExceeded",
+    "PhoneUsageDetected",
+    "CameraQualityAlert",
+})
 
 _STATE_COLORS: dict[str, sv.Color] = {
     "available": sv.Color(34, 197, 94),       # #22C55E
@@ -104,15 +121,22 @@ class VideoProcessor:
         self,
         dish_detector: DishDetector | None = None,
         *,
+        belongings_detector: BelongingsDetector | None = None,
+        clip_recorder: ClipRecorder | None = None,
         restaurant_id: str = "default",
+        camera_id: str = "hall-01",
         session_id: str | None = None,
         zones_config: list[dict] | None = None,
         pose_model: YOLO | None = None,
         predict_lock: threading.Lock | None = None,
+        detect_lock: threading.Lock | None = None,
         device: str | None = None,
         inference_stride: int | None = None,
         async_inference: bool | None = None,
         sla_wait_seconds: float | None = None,
+        post_off_limit_seconds: float | None = None,
+        post_break_limit_seconds: float | None = None,
+        post_phone_seconds: float | None = None,
     ):
         configure_torch_threads(getattr(settings, "TORCH_NUM_THREADS", 0))
         resolved_device = resolve_device(str(device or getattr(settings, "DEVICE", "auto")))
@@ -136,11 +160,16 @@ class VideoProcessor:
         self._pending_generation: int = 0
 
         self.restaurant_id = restaurant_id
+        self.camera_id = camera_id
         self.session_id = session_id or settings.SESSION_ID
         self._predict_lock = predict_lock
+        self._detect_lock = detect_lock if detect_lock is not None else predict_lock
         self.model = pose_model if pose_model is not None else YOLO(settings.MODEL_PATH, task="pose")
         self.dish_detector = (
             dish_detector if dish_detector is not None else DishDetector(device=resolved_device)
+        )
+        self.belongings_detector = (
+            belongings_detector if belongings_detector is not None else BelongingsDetector()
         )
         self.conf = settings.CONF
         self.iou = settings.IOU
@@ -158,12 +187,25 @@ class VideoProcessor:
             text_padding=4,
         )
         self.standing_filter = StandingFilter(max_seated_ratio=0.55)
+        self.person_tracker = PersonByteTracker(
+            track_activation_threshold=0.25,
+            lost_track_buffer=45,
+        )
+        self.waiter_filter = WaiterApproachFilter()
+        self.post_monitor = PostPresenceMonitor(
+            off_limit_seconds=post_off_limit_seconds,
+            break_limit_seconds=post_break_limit_seconds,
+        )
+        self.phone_detector = PostPhoneDetector(phone_hold_seconds=post_phone_seconds)
+        self.quality_monitor = StreamQualityMonitor()
+        self.clip_recorder = clip_recorder if clip_recorder is not None else ClipRecorder()
 
         self._last_synced_counts: dict[str, int] = {}
         self._last_synced_states: dict[str, str] = {}
+        self._last_synced_belongings: dict[str, bool] = {}
         self._last_sync_time: float = 0.0
         self._last_snapshot_time: float = 0.0
-        self._last_snapshot_signature: tuple[int, int] | None = None
+        self._last_snapshot_signature: tuple[int, ...] | None = None
         self._sla_wait_seconds: float = (
             float(sla_wait_seconds) if sla_wait_seconds is not None else float(settings.SLA_WAIT_SECONDS)
         )
@@ -171,6 +213,7 @@ class VideoProcessor:
         self._last_dish_check_time: float | None = None
         self._pose_steps_since_dish: int = 0
         self._last_dishes_by_table: dict[str, bool] = {}
+        self._last_belongings_by_table: dict[str, bool] = {}
         self._frame_counter: int = 0
         self._cached_inference: tuple | None = None
 
@@ -182,11 +225,8 @@ class VideoProcessor:
             zones_config = load_active_zones(
                 restaurant_id=self.restaurant_id if self.restaurant_id != "default" else None,
                 fallback_to_file=(self.restaurant_id == "default"),
+                camera_id=self.camera_id if self.restaurant_id != "default" else None,
             )
-
-        self.tables = [
-            {"id": config["name"], "max": config["max"]} for config in zones_config
-        ]
 
         self.zones = []
         for config in zones_config:
@@ -196,6 +236,8 @@ class VideoProcessor:
                 if len(poly) > 0
                 else (0.0, 0.0)
             )
+            zone_type = str(config.get("zone_type") or config.get("zoneType") or "table").strip().lower()
+            role = config.get("role")
             explicit_service = config.get("service_polygon")
             if explicit_service and len(explicit_service) >= 3:
                 service_poly = np.array(explicit_service, dtype=np.int32)
@@ -208,10 +250,13 @@ class VideoProcessor:
                 if display_poly and len(display_poly) >= 3
                 else config["counting_polygon"]
             )
+            annotator_poly = display_poly if (display_poly and len(display_poly) >= 3) else config["counting_polygon"]
 
             self.zones.append({
                 "name": config["name"],
                 "max": config["max"],
+                "zone_type": zone_type,
+                "role": role,
                 "counting_polygon": config["counting_polygon"],
                 "display_polygon": display_poly,
                 "dish_polygon": dish_poly,
@@ -220,27 +265,36 @@ class VideoProcessor:
                 "centroid": centroid,
                 "annotator": (
                     sv.PolygonZoneAnnotator(
-                        zone=_make_zone(display_poly),
+                        zone=_make_zone(annotator_poly),
                         color=sv.Color.WHITE,
                         thickness=2,
                     )
-                    if display_poly and len(display_poly) >= 3
+                    if annotator_poly and len(annotator_poly) >= 3
                     else None
                 ),
             })
 
+        self.table_zones = [z for z in self.zones if z["zone_type"] == "table"]
+        self.standing_hall_zones = [z for z in self.zones if z["zone_type"] == "standing_hall"]
+        self.staff_post_zones = [z for z in self.zones if z["zone_type"] == "staff_post"]
+        self.rest_zones = [z for z in self.zones if z["zone_type"] == "rest_zone"]
+
+        self.tables = [
+            {"id": z["name"], "max": z["max"]} for z in self.table_zones
+        ]
+
         self.count_stabilizers = {
-            config["name"]: LoggedCount(
+            z["name"]: LoggedCount(
                 increase_seconds=settings.COUNT_INCREASE_DELAY,
                 decrease_seconds=settings.COUNT_DECREASE_DELAY,
                 history_size=settings.COUNT_HISTORY_SIZE,
                 empty_seconds=settings.COUNT_EMPTY_DELAY,
             )
-            for config in zones_config
+            for z in (self.table_zones + self.standing_hall_zones)
         }
         self.state_machines = {
-            config["name"]: TableServiceStateMachine(
-                config["name"],
+            z["name"]: TableServiceStateMachine(
+                z["name"],
                 bootstrap_window_seconds=settings.DISH_BOOTSTRAP_SECONDS,
                 seat_confirm_seconds=settings.SEAT_CONFIRM_SECONDS,
                 approach_min_seconds=settings.APPROACH_MIN_SECONDS,
@@ -248,20 +302,33 @@ class VideoProcessor:
                 sla_wait_seconds=self._sla_wait_seconds,
                 departure_confirm_seconds=settings.DEPARTURE_CONFIRM_SECONDS,
                 cleaning_min_seconds=settings.CLEANING_MIN_SECONDS,
+                clean_confirm_seconds=settings.CLEAN_CONFIRM_SECONDS,
+                min_used_visit_seconds=settings.MIN_USED_VISIT_SECONDS,
             )
-            for config in zones_config
+            for z in self.table_zones
         }
         self.occupancy = OccupancyService(
-            [config["name"] for config in zones_config],
+            [z["name"] for z in self.table_zones],
             session_id=self.session_id,
             restaurant_id=self.restaurant_id,
         )
+        self.post_monitor.configure_zones(self.zones)
+        if hasattr(self.dish_detector, "reset"):
+            self.dish_detector.reset()
+        self.belongings_detector.reset()
+        self.person_tracker.reset()
+        self.waiter_filter.reset()
+        self.phone_detector.reset()
+        self.quality_monitor.reset()
+        self.clip_recorder.reset()
         self._run_start_video_time = None
         self._last_dish_check_time = None
         self._pose_steps_since_dish = 0
         self._last_dishes_by_table = {config["name"]: False for config in zones_config}
+        self._last_belongings_by_table = {config["name"]: False for config in zones_config}
         self._last_synced_counts = {}
         self._last_synced_states = {}
+        self._last_synced_belongings = {}
         self._frame_counter = 0
         self._cached_inference = None
         self._inference_generation += 1
@@ -273,12 +340,23 @@ class VideoProcessor:
             stabilizer.reset()
         for machine in self.state_machines.values():
             machine.reset()
+        if hasattr(self.dish_detector, "reset"):
+            self.dish_detector.reset()
+        self.belongings_detector.reset()
+        self.person_tracker.reset()
+        self.waiter_filter.reset()
+        self.post_monitor.reset()
+        self.phone_detector.reset()
+        self.quality_monitor.reset()
+        self.clip_recorder.reset()
         self._run_start_video_time = None
         self._last_dish_check_time = None
         self._pose_steps_since_dish = 0
         self._last_dishes_by_table = {zone["name"]: False for zone in self.zones}
+        self._last_belongings_by_table = {zone["name"]: False for zone in self.zones}
         self._last_synced_counts = {}
         self._last_synced_states = {}
+        self._last_synced_belongings = {}
         self._last_sync_time = 0.0
         self._last_snapshot_time = 0.0
         self._last_snapshot_signature = None
@@ -294,6 +372,7 @@ class VideoProcessor:
         if self._inference_executor is not None:
             self._inference_executor.shutdown(wait=False)
             self._inference_executor = None
+        self.clip_recorder.close()
 
     def warmup(self, frame: np.ndarray, video_time: float = 0.0) -> None:
         """Run initial synchronous inference on frame 0 so streaming starts immediately."""
@@ -302,6 +381,7 @@ class VideoProcessor:
     def end_run(self, last_video_time: float) -> None:
         """Called once when a processing run ends (see ``OccupancyService``)."""
         self.occupancy.end_run(last_video_time)
+        self.clip_recorder.flush_pending()
 
     def _should_check_dishes(self, video_time: float) -> bool:
         if self._run_start_video_time is None:
@@ -322,7 +402,7 @@ class VideoProcessor:
         return self._pose_steps_since_dish >= 3
 
     def _assign_seated_to_tables(self, seated_detections: sv.Detections) -> dict[str, int]:
-        raw_counts = {zone["name"]: 0 for zone in self.zones}
+        raw_counts = {zone["name"]: 0 for zone in self.table_zones}
         for i in range(len(seated_detections)):
             b = seated_detections.xyxy[i]
             pt = (
@@ -331,7 +411,7 @@ class VideoProcessor:
             )
 
             exact_matches = []
-            for zone in self.zones:
+            for zone in self.table_zones:
                 dist = cv2.pointPolygonTest(zone["counting_zone"].polygon, pt, True)
                 if dist >= 0:
                     cx, cy = zone["centroid"]
@@ -345,13 +425,37 @@ class VideoProcessor:
                 raw_counts[exact_matches[0][0]] += 1
             else:
                 near_matches = []
-                for zone in self.zones:
+                for zone in self.table_zones:
                     dist = cv2.pointPolygonTest(zone["counting_zone"].polygon, pt, True)
                     if dist >= -20.0:
                         near_matches.append((zone["name"], dist))
                 if near_matches:
                     near_matches.sort(key=lambda x: -x[1])
                     raw_counts[near_matches[0][0]] += 1
+        return raw_counts
+
+    def _assign_standing_hall_guests(self, detections: sv.Detections) -> dict[str, int]:
+        raw_counts = {zone["name"]: 0 for zone in self.standing_hall_zones}
+        if not self.standing_hall_zones or len(detections) == 0:
+            return raw_counts
+        for i in range(len(detections)):
+            b = detections.xyxy[i]
+            pt = (
+                (float(b[0]) + float(b[2])) / 2.0,
+                float(b[1]) + 0.75 * float(b[3] - b[1]),
+            )
+            best_name = None
+            best_dist = float("inf")
+            for zone in self.standing_hall_zones:
+                dist = cv2.pointPolygonTest(zone["counting_zone"].polygon, pt, True)
+                if dist >= 0:
+                    cx, cy = zone["centroid"]
+                    d_center = float(np.hypot(pt[0] - cx, pt[1] - cy))
+                    if d_center < best_dist:
+                        best_dist = d_center
+                        best_name = zone["name"]
+            if best_name is not None:
+                raw_counts[best_name] += 1
         return raw_counts
 
     def _assign_standing_to_tables(
@@ -412,6 +516,9 @@ class VideoProcessor:
             )[0]
 
         detections = sv.Detections.from_ultralytics(results)
+        if len(detections) > 0:
+            detections.tracker_id = self.person_tracker.update(detections)
+
         keypoints = results.keypoints
         kp_xy = keypoints.xy if keypoints is not None else None
         kp_conf = keypoints.conf if keypoints is not None else None
@@ -425,35 +532,136 @@ class VideoProcessor:
         if len(standing_detections) > 0:
             standing_detections = filter_containment(standing_detections, ios_thresh=0.60)
 
+        self.waiter_filter.record_seated(seated_detections, self.table_zones, video_time)
+        if self.staff_post_zones:
+            self.waiter_filter.record_staff_posts(detections, self.staff_post_zones, video_time)
+
         raw_counts = self._assign_seated_to_tables(seated_detections)
-        staff_counts, staff_assignments = self._assign_standing_to_tables(standing_detections)
+        standing_hall_counts = self._assign_standing_hall_guests(detections)
+        staff_counts, staff_assignments, _ = self.waiter_filter.filter_standing_approaches(
+            standing_detections, self.table_zones, video_time
+        )
 
         if self._should_check_dishes(video_time):
-            if self._predict_lock is not None:
-                with self._predict_lock:
-                    self._last_dishes_by_table = self.dish_detector.detect_dishes_by_table(
-                        frame, self.zones
+            empty_tables = {
+                z["name"]
+                for z in self.table_zones
+                if raw_counts.get(z["name"], 0) == 0 and staff_counts.get(z["name"], 0) == 0
+            }
+            people_present = {
+                z["name"]: (raw_counts.get(z["name"], 0) > 0 or staff_counts.get(z["name"], 0) > 0)
+                for z in self.table_zones
+            }
+
+            def _detect_dishes_and_belongings() -> tuple[dict[str, bool], dict[str, bool]]:
+                if isinstance(self.dish_detector, DishDetector):
+                    all_classes = list(DISH_COCO_CLASS_IDS + BELONGINGS_COCO_CLASS_IDS)
+                    min_conf = min(self.dish_detector.conf, self.belongings_detector.conf)
+                    boxes, cls_ids, confs = self.dish_detector.predict_objects(
+                        frame, all_classes, min_conf
                     )
+                    extra = self.dish_detector._predict_custom_plates(frame)
+                    dishes = self.dish_detector.evaluate_detections(
+                        boxes,
+                        cls_ids,
+                        confs,
+                        self.table_zones,
+                        extra_detections=extra,
+                        empty_tables=empty_tables,
+                    )
+                    belongings = self.belongings_detector.evaluate_detections(
+                        boxes,
+                        cls_ids,
+                        confs,
+                        self.table_zones,
+                        people_present_by_table=people_present,
+                        video_time=video_time,
+                    )
+                    return dishes, belongings
+                dishes = self.dish_detector.detect_dishes_by_table(frame, self.table_zones)
+                belongings = {z["name"]: False for z in self.table_zones}
+                return dishes, belongings
+
+            if self._detect_lock is not None:
+                with self._detect_lock:
+                    dishes, belongings = _detect_dishes_and_belongings()
             else:
-                self._last_dishes_by_table = self.dish_detector.detect_dishes_by_table(
-                    frame, self.zones
-                )
+                dishes, belongings = _detect_dishes_and_belongings()
+            self._last_dishes_by_table = dishes
+            self._last_belongings_by_table = belongings
             self._last_dish_check_time = video_time
             self._pose_steps_since_dish = 0
         else:
             self._pose_steps_since_dish += 1
+
+        phone_results: dict[str, tuple[float, bool]] = {}
+        phone_events: list[PostPresenceEvent] = []
+        if self.staff_post_zones:
+            detect_model = (
+                self.dish_detector.model
+                if isinstance(self.dish_detector, DishDetector)
+                else None
+            )
+            detect_device = (
+                self.dish_detector.device
+                if isinstance(self.dish_detector, DishDetector)
+                else "cpu"
+            )
+            if self._detect_lock is not None:
+                with self._detect_lock:
+                    phone_results, phone_events = self.phone_detector.evaluate(
+                        frame,
+                        self.staff_post_zones,
+                        detections,
+                        kp_xy,
+                        kp_conf,
+                        video_time,
+                        detect_model=detect_model,
+                        device=detect_device,
+                    )
+            else:
+                phone_results, phone_events = self.phone_detector.evaluate(
+                    frame,
+                    self.staff_post_zones,
+                    detections,
+                    kp_xy,
+                    kp_conf,
+                    video_time,
+                    detect_model=detect_model,
+                    device=detect_device,
+                )
 
         return (
             detections,
             seated_detections,
             standing_detections,
             raw_counts,
+            standing_hall_counts,
             staff_counts,
             staff_assignments,
+            phone_results,
+            phone_events,
         )
 
     def process_frame(self, frame, video_time: float):
         """Process one frame; return the annotated frame and dashboard stats."""
+        quality_report = self.quality_monitor.evaluate(frame, check_fps=True)
+        quality_alert_event: ServiceTransitionEvent | None = None
+        if quality_report.alert_description:
+            clip_url = self.clip_recorder.trigger_clip(
+                venue_id=self.restaurant_id,
+                camera_id=self.camera_id,
+                event_type="CameraQualityAlert",
+                video_time=video_time,
+            )
+            quality_alert_event = ServiceTransitionEvent(
+                table_id=self.camera_id,
+                event_type="CameraQualityAlert",
+                video_time=video_time,
+                description=f"Камера {self.camera_id}: {quality_report.alert_description}",
+                clip_url=clip_url,
+            )
+
         if self.async_inference and self._inference_executor is not None:
             if self._pending_inference is not None and self._pending_inference.done():
                 try:
@@ -490,8 +698,11 @@ class VideoProcessor:
             seated_detections,
             standing_detections,
             raw_counts,
+            standing_hall_counts,
             staff_counts,
             staff_assignments,
+            phone_results,
+            phone_events,
         ) = cached
 
         # Privacy blur on all detected people; distinct visual markers for guests vs staff.
@@ -524,15 +735,23 @@ class VideoProcessor:
         stats: dict = {
             "table_counts": {},
             "seated_guests": 0,
+            "standing_guests": 0,
+            "total_guests": 0,
+            "standing_hall_counts": {},
             "occupancy_seconds": {},
             "table_services": {},
             "staff_at_tables": 0,
+            "staff_posts": [],
+            "data_freshness": quality_report.data_freshness,
+            "quality_status": quality_report.quality_status,
+            "quality_issues": quality_report.issues,
+            "processing_fps": quality_report.processing_fps,
         }
 
         now = time.time()
         should_sync_all = (now - self._last_sync_time) >= 2.0
 
-        for zone in self.zones:
+        for zone in self.table_zones:
             name = zone["name"]
             raw_count = raw_counts[name]
             count = self.count_stabilizers[name].update(raw_count, video_time)
@@ -542,11 +761,13 @@ class VideoProcessor:
 
             staff_count = staff_counts[name]
             dishes_detected = self._last_dishes_by_table.get(name, False)
+            has_belongings = self._last_belongings_by_table.get(name, False)
             snapshot = self.state_machines[name].update(
                 seated_count=raw_count,
                 staff_count=staff_count,
                 dishes_detected=dishes_detected,
                 video_time=video_time,
+                has_belongings=has_belongings,
             )
 
             stats["table_services"][name] = {
@@ -561,6 +782,7 @@ class VideoProcessor:
                 "staff_visits_count": snapshot.staff_visits_count,
                 "staff_at_table": snapshot.staff_at_table,
                 "dishes_detected": snapshot.dishes_detected,
+                "has_belongings": snapshot.has_belongings,
                 "pre_existing_service": snapshot.pre_existing_service,
                 "needs_cleaning_seconds": round(snapshot.needs_cleaning_seconds, 1),
                 "cleaning_seconds": round(snapshot.cleaning_seconds, 1),
@@ -582,18 +804,36 @@ class VideoProcessor:
 
             count_changed = self._last_synced_counts.get(name) != count
             state_changed = self._last_synced_states.get(name) != snapshot.service_state
-            if should_sync_all or count_changed or state_changed or snapshot.events:
+            belongings_changed = self._last_synced_belongings.get(name) != snapshot.has_belongings
+
+            events_with_clips = []
+            for evt in snapshot.events:
+                if evt.event_type in _CLIP_EVENT_TYPES and evt.clip_url is None:
+                    clip_url = self.clip_recorder.trigger_clip(
+                        venue_id=self.restaurant_id,
+                        camera_id=self.camera_id,
+                        event_type=evt.event_type,
+                        video_time=video_time,
+                    )
+                    events_with_clips.append(replace(evt, clip_url=clip_url))
+                else:
+                    events_with_clips.append(evt)
+
+            if should_sync_all or count_changed or state_changed or belongings_changed or events_with_clips:
                 self._last_synced_counts[name] = count
                 self._last_synced_states[name] = snapshot.service_state
+                self._last_synced_belongings[name] = snapshot.has_belongings
                 sync_table_state(
                     session_id=self.session_id,
                     table_id=name,
                     people_count=count,
-                    is_occupied=(count > 0),
+                    is_occupied=(count > 0 or snapshot.has_belongings),
                     video_time=video_time,
                     restaurant_id=self.restaurant_id,
                     service_state=snapshot.service_state,
-                    service_events=snapshot.events,
+                    service_events=events_with_clips,
+                    has_belongings=snapshot.has_belongings,
+                    freshness=quality_report.data_freshness,
                 )
                 if snapshot.events or (count > 0 and should_sync_all):
                     cleaning_completed = any(
@@ -612,14 +852,71 @@ class VideoProcessor:
                         session_id=self.session_id,
                     )
 
+        for zone in self.standing_hall_zones:
+            zname = zone["name"]
+            raw_sh = standing_hall_counts.get(zname, 0)
+            sh_count = self.count_stabilizers[zname].update(raw_sh, video_time)
+            stats["standing_hall_counts"][zname] = sh_count
+            if zone["annotator"] is not None:
+                zone["annotator"].color = sv.Color(6, 182, 212)
+                annotated_frame = zone["annotator"].annotate(
+                    scene=annotated_frame,
+                    label=f"{zname}: {sh_count} гостей",
+                )
+
+        if self.staff_post_zones or self.rest_zones:
+            for zname, (p_dt, p_fired) in phone_results.items():
+                self.post_monitor.record_phone_metrics(zname, p_dt, p_fired)
+            post_summaries, post_events = self.post_monitor.update(
+                self.zones, detections, video_time
+            )
+            all_post_events = list(post_events) + list(phone_events)
+            clipped_post_events = []
+            for pevt in all_post_events:
+                if pevt.event_type in _CLIP_EVENT_TYPES and pevt.clip_url is None:
+                    curl = self.clip_recorder.trigger_clip(
+                        venue_id=self.restaurant_id,
+                        camera_id=self.camera_id,
+                        event_type=pevt.event_type,
+                        video_time=video_time,
+                    )
+                    clipped_post_events.append(replace(pevt, clip_url=curl))
+                else:
+                    clipped_post_events.append(pevt)
+
+            stats["staff_posts"] = post_summaries
+            summary_by_name = {p["zoneName"]: p for p in post_summaries}
+            for zone in self.staff_post_zones + self.rest_zones:
+                if zone["annotator"] is None:
+                    continue
+                pinfo = summary_by_name.get(zone["name"], {})
+                present = bool(pinfo.get("presentNow", False))
+                if zone["zone_type"] == "staff_post":
+                    zone["annotator"].color = sv.Color(168, 85, 247) if present else sv.Color(239, 68, 68)
+                    lbl = f"{zone['name']} ({zone.get('role') or 'Пост'}): {'OK' if present else 'ПУСТО'}"
+                else:
+                    zone["annotator"].color = sv.Color(249, 115, 22)
+                    lbl = f"{zone['name']} (Отдых): {pinfo.get('occupiedCount', 0)}"
+                annotated_frame = zone["annotator"].annotate(scene=annotated_frame, label=lbl)
+
+            if should_sync_all or clipped_post_events:
+                sync_staff_post_stats(
+                    session_id=self.session_id,
+                    restaurant_id=self.restaurant_id,
+                    posts=post_summaries,
+                    events=clipped_post_events,
+                )
+
         if should_sync_all:
             self._last_sync_time = now
 
         stats["seated_guests"] = sum(stats["table_counts"].values())
+        stats["standing_guests"] = sum(stats["standing_hall_counts"].values())
+        stats["total_guests"] = stats["seated_guests"] + stats["standing_guests"]
         occupied_tables = sum(1 for c in stats["table_counts"].values() if c > 0)
-        total_tables = len(self.zones)
-        total_capacity = sum(int(z["max"]) for z in self.zones)
-        snap_sig = (int(stats["seated_guests"]), int(occupied_tables))
+        total_tables = len(self.table_zones)
+        total_capacity = sum(int(z["max"]) for z in self.table_zones)
+        snap_sig = (int(stats["seated_guests"]), int(stats["standing_guests"]), int(occupied_tables))
         if (
             self._last_snapshot_signature != snap_sig
             or (now - self._last_snapshot_time) >= 2.0
@@ -634,5 +931,19 @@ class VideoProcessor:
                 occupied_tables=occupied_tables,
                 total_tables=total_tables,
                 total_capacity=total_capacity,
+                standing_guests=int(stats["standing_guests"]),
+                total_guests=int(stats["total_guests"]),
+            )
+        self.clip_recorder.push_frame(annotated_frame, video_time)
+        if quality_alert_event is not None:
+            sync_table_state(
+                session_id=self.session_id,
+                table_id=self.table_zones[0]["name"] if self.table_zones else self.camera_id,
+                people_count=0,
+                is_occupied=False,
+                video_time=video_time,
+                restaurant_id=self.restaurant_id,
+                freshness=quality_report.data_freshness,
+                service_events=[quality_alert_event],
             )
         return annotated_frame, stats

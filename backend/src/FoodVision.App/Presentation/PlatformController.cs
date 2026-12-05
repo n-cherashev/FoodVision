@@ -16,7 +16,8 @@ namespace FoodVision.Api.Presentation;
 public sealed partial class PlatformController(
     IDispatcher dispatcher,
     AnalyticsClient analyticsClient,
-    PlatformStateStore stateStore) : ControllerBase
+    PlatformStateStore stateStore,
+    NotificationService notificationService) : ControllerBase
 {
     private static readonly VenueDefinition[] DefaultVenues =
     [
@@ -65,37 +66,90 @@ public sealed partial class PlatformController(
             }
         }
 
+        var configuredCameras = await stateStore.GetCamerasAsync(null, cancellationToken);
+        var camerasByVenue = configuredCameras
+            .GroupBy(c => c.VenueId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+
         var venueSnapshots = new List<object>(DefaultVenues.Length);
         foreach (var v in DefaultVenues)
         {
-            var sessionId = $"{v.Id}-{v.CameraId}";
+            var venueCams = camerasByVenue.TryGetValue(v.Id, out var camList) && camList.Count > 0
+                ? camList
+                : [new CameraConfigDto($"{v.Id}:{v.CameraId}", v.Id, v.CameraId, v.CameraCode, v.CameraName, v.Name, "mp4", "", "", true)];
+            var primaryCam = venueCams[0];
+            var sessionId = $"{v.Id}-{primaryCam.CameraId}";
+
             var zonesRes = await dispatcher.Send<IReadOnlyList<TableZoneDto>, GetTableZonesQuery>(
                 new(v.Id),
                 cancellationToken);
-            var tablesRes = await dispatcher.Send<IReadOnlyList<TableSessionStateDto>, GetSessionTablesQuery>(
-                new(sessionId),
-                cancellationToken);
-            var eventsRes = await dispatcher.Send<IReadOnlyList<TableEventDto>, GetSessionEventsQuery>(
-                new(sessionId),
-                cancellationToken);
-            var ordersRes = await dispatcher.Send<IReadOnlyList<OrderDetailsDto>, GetOrdersBySessionQuery>(
-                new(sessionId),
-                cancellationToken);
-            var occupancySessions = await stateStore.GetOccupancySessionsAsync(sessionId, cancellationToken);
-            var periodSnapshots = await stateStore.GetOccupancySnapshotsAsync(
+
+            var allTablesStates = new List<TableSessionStateDto>();
+            var allEvents = new List<TableEventDto>();
+            var allOccSessions = new List<OccupancySessionDto>();
+            var allOrders = new List<OrderDetailsDto>();
+
+            foreach (var cam in venueCams)
+            {
+                var camSessionId = $"{v.Id}-{cam.CameraId}";
+                var tRes = await dispatcher.Send<IReadOnlyList<TableSessionStateDto>, GetSessionTablesQuery>(
+                    new(camSessionId),
+                    cancellationToken);
+                allTablesStates.AddRange(tRes.Value);
+
+                var eRes = await dispatcher.Send<IReadOnlyList<TableEventDto>, GetSessionEventsQuery>(
+                    new(camSessionId),
+                    cancellationToken);
+                allEvents.AddRange(eRes.Value);
+
+                var sRes = await stateStore.GetOccupancySessionsAsync(camSessionId, cancellationToken);
+                allOccSessions.AddRange(sRes);
+
+                var oRes = await dispatcher.Send<IReadOnlyList<OrderDetailsDto>, GetOrdersBySessionQuery>(
+                    new(camSessionId),
+                    cancellationToken);
+                if (oRes.IsSuccess) allOrders.AddRange(oRes.Value);
+            }
+
+            // Deduplicate table states across multiple cameras of the same venue without double-counting
+            var dedupTables = allTablesStates
+                .GroupBy(t => t.TableId, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g
+                    .OrderByDescending(t => string.Equals(t.VideoFreshness, "Fresh", StringComparison.OrdinalIgnoreCase))
+                    .ThenByDescending(t => t.UpdatedAt)
+                    .First())
+                .ToList();
+
+            var orderedEvents = allEvents
+                .OrderByDescending(e => e.Timestamp)
+                .Take(200)
+                .ToList();
+            var orderedSessions = allOccSessions
+                .OrderByDescending(s => s.Id)
+                .Take(100)
+                .ToList();
+
+            var rawPeriodSnapshots = await stateStore.GetOccupancySnapshotsAsync(
                 v.Id, rangeStartUtc, rangeEndUtc, cancellationToken);
-            var heatmapSnapshots = await stateStore.GetOccupancySnapshotsAsync(
+            var rawHeatmapSnapshots = await stateStore.GetOccupancySnapshotsAsync(
                 v.Id, heatmapStartUtc, heatmapEndUtc, cancellationToken);
 
-            var totalCapacity = Math.Max(0, zonesRes.Value.Sum(z => z.Capacity));
+            var tableZonesOnly = zonesRes.Value
+                .Where(z => string.Equals(z.ZoneType, "table", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            var totalCapacity = Math.Max(0, tableZonesOnly.Sum(z => z.Capacity));
+
+            var periodSnapshots = AggregateVenueSnapshotsByBucket(rawPeriodSnapshots, totalCapacity);
+            var heatmapSnapshots = AggregateVenueSnapshotsByBucket(rawHeatmapSnapshots, totalCapacity);
+
             var hourlyOccupancy = BuildHourlyOccupancy(periodSnapshots, totalCapacity, offset);
             var dailyHourlyHeatmap = BuildDailyHourlyHeatmap(heatmapSnapshots, totalCapacity, offset);
             var metricsSummary = BuildMetricsSummary(
-                occupancySessions,
+                orderedSessions,
                 periodSnapshots,
-                ordersRes.IsSuccess ? ordersRes.Value : Array.Empty<OrderDetailsDto>());
+                allOrders);
 
-            var enrichedEvents = eventsRes.Value.Select(e =>
+            var enrichedEvents = orderedEvents.Select(e =>
             {
                 var (actualValue, unit) = ExtractEventMetric(e);
                 return new
@@ -111,12 +165,39 @@ public sealed partial class PlatformController(
                     e.ActionId,
                     e.Version,
                     e.CreatedAt,
+                    e.ClipUrl,
                     actualValue,
                     unit,
                 };
             }).ToList();
 
-            analyticsCameras.TryGetValue($"{v.Id}:{v.CameraId}", out var runtimeCam);
+            analyticsCameras.TryGetValue($"{v.Id}:{primaryCam.CameraId}", out var runtimeCam);
+
+            var venueCameraDtos = venueCams.Select(cam =>
+            {
+                analyticsCameras.TryGetValue($"{v.Id}:{cam.CameraId}", out var rt);
+                return new
+                {
+                    id = cam.CameraId,
+                    venueId = v.Id,
+                    name = cam.Name,
+                    code = cam.Code,
+                    sourceType = cam.SourceType,
+                    streamUrl = cam.StreamUrl,
+                    videoFilename = rt?["videoFilename"]?.GetValue<string>() ?? cam.VideoFilename,
+                    sessionId = $"{v.Id}-{cam.CameraId}",
+                    status = rt?["status"]?.GetValue<string>() ?? "idle",
+                    error = rt?["error"]?.GetValue<string>(),
+                    videoTime = rt?["videoTime"]?.GetValue<double>() ?? 0.0,
+                    durationSeconds = rt?["durationSeconds"]?.GetValue<double>() ?? 0.0,
+                    frameWidth = rt?["frameWidth"]?.GetValue<int>() ?? 1280,
+                    frameHeight = rt?["frameHeight"]?.GetValue<int>() ?? 720,
+                    dataFreshness = rt?["dataFreshness"]?.GetValue<string>() ?? "NoData",
+                    qualityStatus = rt?["qualityStatus"]?.GetValue<string>() ?? "unknown",
+                    qualityIssues = rt?["qualityIssues"],
+                    latestStatus = rt?["latestStatus"],
+                };
+            }).ToList();
 
             venueSnapshots.Add(new
             {
@@ -126,24 +207,31 @@ public sealed partial class PlatformController(
                 scenarioId = v.ScenarioId,
                 camera = new
                 {
-                    id = v.CameraId,
+                    id = primaryCam.CameraId,
                     venueId = v.Id,
-                    name = v.CameraName,
-                    code = v.CameraCode,
+                    name = primaryCam.Name,
+                    code = primaryCam.Code,
+                    sourceType = primaryCam.SourceType,
+                    streamUrl = primaryCam.StreamUrl,
                     sessionId,
                     status = runtimeCam?["status"]?.GetValue<string>() ?? "idle",
                     error = runtimeCam?["error"]?.GetValue<string>(),
-                    videoFilename = runtimeCam?["videoFilename"]?.GetValue<string>() ?? "",
+                    videoFilename = runtimeCam?["videoFilename"]?.GetValue<string>() ?? primaryCam.VideoFilename,
                     videoTime = runtimeCam?["videoTime"]?.GetValue<double>() ?? 0.0,
                     durationSeconds = runtimeCam?["durationSeconds"]?.GetValue<double>() ?? 0.0,
                     frameWidth = runtimeCam?["frameWidth"]?.GetValue<int>() ?? 1280,
                     frameHeight = runtimeCam?["frameHeight"]?.GetValue<int>() ?? 720,
+                    dataFreshness = runtimeCam?["dataFreshness"]?.GetValue<string>() ?? "NoData",
+                    qualityStatus = runtimeCam?["qualityStatus"]?.GetValue<string>() ?? "unknown",
+                    qualityIssues = runtimeCam?["qualityIssues"],
                     latestStatus = runtimeCam?["latestStatus"],
                 },
+                cameras = venueCameraDtos,
                 zones = zonesRes.Value,
-                tableStates = tablesRes.Value,
+                tableStates = dedupTables,
+                staffPosts = await stateStore.GetStaffPostStatsAsync(v.Id, cancellationToken),
                 events = enrichedEvents,
-                occupancySessions,
+                occupancySessions = orderedSessions,
                 hourlyOccupancy,
                 dailyHourlyHeatmap,
                 metricsSummary,
@@ -167,6 +255,49 @@ public sealed partial class PlatformController(
                 today = today.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             },
         });
+    }
+
+    private static List<OccupancySnapshotRecord> AggregateVenueSnapshotsByBucket(
+        IReadOnlyList<OccupancySnapshotRecord> snapshots,
+        int venueCapacity)
+    {
+        if (snapshots.Count == 0)
+            return [];
+
+        // Bucket by 10-second intervals and aggregate distinct camera sessions without double-counting.
+        var buckets = snapshots
+            .GroupBy(s => s.RecordedAt.ToUnixTimeSeconds() / 10)
+            .OrderBy(g => g.Key);
+
+        var result = new List<OccupancySnapshotRecord>();
+        foreach (var bucket in buckets)
+        {
+            var perSession = bucket
+                .GroupBy(s => s.SessionId, StringComparer.OrdinalIgnoreCase)
+                .Select(g => g.OrderByDescending(x => x.RecordedAt).First())
+                .ToList();
+
+            var rawSeated = perSession.Sum(x => x.SeatedGuests);
+            var seated = venueCapacity > 0 ? Math.Min(venueCapacity, rawSeated) : rawSeated;
+            var standing = perSession.Sum(x => x.StandingGuests);
+            var totalGuests = seated + standing;
+            var occupiedTables = perSession.Sum(x => x.OccupiedTables);
+            var totalTables = perSession.Max(x => x.TotalTables);
+            var cap = venueCapacity > 0 ? venueCapacity : perSession.Max(x => x.TotalCapacity);
+            var latest = perSession.MaxBy(x => x.RecordedAt)!;
+
+            result.Add(new OccupancySnapshotRecord(
+                latest.RecordedAt,
+                latest.VideoPositionSeconds,
+                totalGuests,
+                occupiedTables,
+                totalTables,
+                cap,
+                standing,
+                totalGuests,
+                "venue-agg"));
+        }
+        return result;
     }
 
     private static (DateOnly From, DateOnly To) ResolveDateRange(
@@ -391,6 +522,10 @@ public sealed partial class PlatformController(
             "CleaningRequired" or "CleaningStarted" => (Math.Round(evt.VideoPositionSeconds ?? 0, 1), "сек"),
             "PeopleArrived" => (parsed ?? 1, "гостей"),
             "PeopleLeft" => (0, "гостей"),
+            "PostUnattended" => (Math.Round(parsed ?? 0, 1), "сек"),
+            "BreakExceeded" => (Math.Round(parsed ?? 0, 1), "сек"),
+            "PhoneUsageDetected" => (Math.Round(parsed ?? 0, 1), "сек"),
+            "CameraQualityAlert" => (Math.Round(parsed ?? evt.VideoPositionSeconds ?? 0, 1), "сек"),
             _ => (Math.Round(parsed ?? evt.VideoPositionSeconds ?? 0, 1), "сек"),
         };
     }
@@ -406,6 +541,27 @@ public sealed partial class PlatformController(
     [HttpPost("rules/reset")]
     public async Task<IActionResult> ResetRules(CancellationToken cancellationToken)
         => Ok(await stateStore.SaveRulesAsync(PlatformStateStore.DefaultRules, cancellationToken));
+
+    [HttpGet("notifications")]
+    public async Task<IActionResult> GetNotifications(CancellationToken cancellationToken)
+        => Ok(await stateStore.GetNotificationSettingsAsync(cancellationToken));
+
+    [HttpPut("notifications")]
+    public async Task<IActionResult> SaveNotifications(
+        [FromBody] NotificationSettingsDto settings,
+        CancellationToken cancellationToken)
+        => Ok(await stateStore.SaveNotificationSettingsAsync(settings, cancellationToken));
+
+    [HttpPost("notifications/test")]
+    public async Task<IActionResult> TestNotifications(
+        [FromBody] NotificationSettingsDto? settings,
+        CancellationToken cancellationToken)
+    {
+        var effective = settings ?? await stateStore.GetNotificationSettingsAsync(cancellationToken);
+        var (ok, message) = await notificationService.SendTestAsync(effective, cancellationToken);
+        if (!ok) return BadRequest(new { error = message });
+        return Ok(new { ok = true, message });
+    }
 
     [HttpGet("reviews")]
     public async Task<IActionResult> GetReviews(CancellationToken cancellationToken)
@@ -425,6 +581,190 @@ public sealed partial class PlatformController(
     [HttpPost("plans")]
     public async Task<IActionResult> SavePlan([FromBody] SavedPlanDto plan, CancellationToken cancellationToken)
         => Ok(await stateStore.SavePlanAsync(plan, cancellationToken));
+
+    [HttpGet("forecast")]
+    public async Task<IActionResult> GetShiftForecast(
+        [FromQuery] string? date = null,
+        [FromQuery] string restaurant = "pat",
+        [FromQuery] int? norm = null,
+        [FromQuery] int? min = null,
+        [FromQuery] int? tzOffsetMinutes = null,
+        CancellationToken cancellationToken = default)
+    {
+        var offset = tzOffsetMinutes.HasValue
+            ? TimeSpan.FromMinutes(Math.Clamp(tzOffsetMinutes.Value, -720, 840))
+            : TimeSpan.Zero;
+        var localNow = DateTimeOffset.UtcNow.ToOffset(offset);
+        var defaultTarget = DateOnly.FromDateTime(localNow.Date.AddDays(1));
+        var targetDate = DateOnly.TryParse(date, CultureInfo.InvariantCulture, out var parsedDate)
+            ? parsedDate
+            : defaultTarget;
+
+        var rules = await stateStore.GetRulesAsync(cancellationToken);
+        var effectiveNorm = Math.Max(1, norm ?? rules.Guests);
+        var effectiveMin = Math.Max(1, min ?? rules.Min);
+
+        var historyStartUtc = new DateTimeOffset(targetDate.AddDays(-56).ToDateTime(TimeOnly.MinValue), offset).ToUniversalTime();
+        var historyEndUtc = localNow.ToUniversalTime();
+
+        var scopeVenues = string.Equals(restaurant, "all", StringComparison.OrdinalIgnoreCase)
+            ? DefaultVenues.Select(v => v.Id).ToArray()
+            : [restaurant];
+
+        var allAggregated = new List<OccupancySnapshotRecord>();
+        var totalCapacity = 0;
+        foreach (var vid in scopeVenues)
+        {
+            var zones = await dispatcher.Send<IReadOnlyList<TableZoneDto>, GetTableZonesQuery>(new(vid), cancellationToken);
+            var cap = Math.Max(0, zones.Value
+                .Where(z => string.Equals(z.ZoneType, "table", StringComparison.OrdinalIgnoreCase))
+                .Sum(z => z.Capacity));
+            totalCapacity += cap;
+            var raw = await stateStore.GetOccupancySnapshotsAsync(vid, historyStartUtc, historyEndUtc, cancellationToken);
+            allAggregated.AddRange(AggregateVenueSnapshotsByBucket(raw, cap));
+        }
+        if (totalCapacity <= 0) totalCapacity = 24;
+
+        // Combine multi-venue timestamps into hourly averages if restaurant == "all"
+        var sameWeekdaySnapshots = allAggregated
+            .Where(s => s.RecordedAt.ToOffset(offset).DayOfWeek == targetDate.DayOfWeek)
+            .ToList();
+        var usedSameWeekdayOnly = sameWeekdaySnapshots.Count > 0;
+        var sourceSnapshots = usedSameWeekdayOnly ? sameWeekdaySnapshots : allAggregated;
+
+        var distinctDays = sourceSnapshots
+            .Select(s => DateOnly.FromDateTime(s.RecordedAt.ToOffset(offset).Date))
+            .Distinct()
+            .Count();
+
+        var byHour = sourceSnapshots
+            .GroupBy(s => s.RecordedAt.ToOffset(offset).Hour)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var hoursList = new List<object>();
+        var hourlyRecords = new List<(int Hour, string Label, double AvgGuests, int PeakGuests, int Pct, string LoadZone, int Waiters, int Hostess, int Bartenders, bool HasData)>();
+
+        for (var hour = 10; hour <= 22; hour++)
+        {
+            if (byHour.TryGetValue(hour, out var list) && list.Count > 0)
+            {
+                var perDayStats = list
+                    .GroupBy(x => DateOnly.FromDateTime(x.RecordedAt.ToOffset(offset).Date))
+                    .Select(dg => (Avg: dg.Average(x => x.TotalGuests > 0 ? x.TotalGuests : x.SeatedGuests), Peak: dg.Max(x => x.TotalGuests > 0 ? x.TotalGuests : x.SeatedGuests)))
+                    .ToList();
+                var avgGuests = Math.Round(perDayStats.Average(x => x.Avg), 1);
+                var peakGuests = (int)Math.Ceiling(perDayStats.Average(x => x.Peak));
+                var pct = (int)Math.Clamp(Math.Round((peakGuests / (double)totalCapacity) * 100.0), 0, 100);
+                var waiters = peakGuests > 0 ? Math.Max(effectiveMin, (int)Math.Ceiling(peakGuests / (double)effectiveNorm)) : effectiveMin;
+                var hostess = peakGuests >= effectiveNorm ? 1 : 0;
+                var bartenders = peakGuests >= effectiveNorm * 2 ? 2 : 1;
+                hourlyRecords.Add((hour, $"{hour:00}:00", avgGuests, peakGuests, pct, "normal", waiters, hostess, bartenders, true));
+            }
+            else
+            {
+                hourlyRecords.Add((hour, $"{hour:00}:00", 0.0, 0, 0, "no_data", effectiveMin, 0, 1, false));
+            }
+        }
+
+        var maxPeakAcrossHours = hourlyRecords.Where(h => h.HasData).Select(h => h.PeakGuests).DefaultIfEmpty(0).Max();
+        var classified = hourlyRecords.Select(h =>
+        {
+            var zone = "no_data";
+            if (h.HasData)
+            {
+                if (h.Pct >= 70 || (maxPeakAcrossHours > 0 && h.PeakGuests >= Math.Ceiling(maxPeakAcrossHours * 0.80)))
+                    zone = "peak";
+                else if (h.Pct <= 25 || h.PeakGuests <= Math.Max(2, effectiveNorm / 2))
+                    zone = "low";
+                else
+                    zone = "normal";
+            }
+            return (h.Hour, h.Label, h.AvgGuests, h.PeakGuests, h.Pct, zone, h.Waiters, h.Hostess, h.Bartenders, h.HasData);
+        }).ToList();
+
+        foreach (var h in classified)
+        {
+            hoursList.Add(new
+            {
+                hour = h.Hour,
+                label = h.Label,
+                expectedAvgGuests = h.AvgGuests,
+                expectedPeakGuests = h.PeakGuests,
+                expectedOccupancyPct = h.Pct,
+                loadZone = h.zone,
+                waiters = h.Waiters,
+                hostess = h.Hostess,
+                bartenders = h.Bartenders,
+                totalStaff = h.Waiters + h.Hostess + h.Bartenders,
+                hasData = h.HasData,
+            });
+        }
+
+        var peakIntervals = classified
+            .Where(h => h.zone == "peak")
+            .Select(h => new { hour = h.Hour, label = h.Label, expectedPeakGuests = h.PeakGuests, occupancyPct = h.Pct, recommendedWaiters = h.Waiters })
+            .ToList();
+        var lowLoadIntervals = classified
+            .Where(h => h.zone == "low")
+            .Select(h => new { hour = h.Hour, label = h.Label, expectedPeakGuests = h.PeakGuests, occupancyPct = h.Pct, recommendedWaiters = h.Waiters })
+            .ToList();
+
+        var dayHalf = classified.Where(h => h.Hour < 16).ToList();
+        var eveningHalf = classified.Where(h => h.Hour >= 16).ToList();
+        object BuildHalfShift(string title, string range, List<(int Hour, string Label, double AvgGuests, int PeakGuests, int Pct, string zone, int Waiters, int Hostess, int Bartenders, bool HasData)> slice)
+        {
+            var active = slice.Where(x => x.HasData).ToList();
+            var peakG = active.Count > 0 ? active.Max(x => x.PeakGuests) : 0;
+            var avgG = active.Count > 0 ? Math.Round(active.Average(x => x.AvgGuests), 1) : 0.0;
+            var w = active.Count > 0 ? active.Max(x => x.Waiters) : effectiveMin;
+            var ho = active.Count > 0 ? active.Max(x => x.Hostess) : 0;
+            var ba = active.Count > 0 ? active.Max(x => x.Bartenders) : 1;
+            return new
+            {
+                title,
+                range,
+                peakGuests = peakG,
+                avgGuests = avgG,
+                waiters = w,
+                hostess = ho,
+                bartenders = ba,
+                totalStaff = w + ho + ba,
+            };
+        }
+
+        var overallPeak = maxPeakAcrossHours;
+        var overallWaiters = overallPeak > 0 ? Math.Max(effectiveMin, (int)Math.Ceiling(overallPeak / (double)effectiveNorm)) : effectiveMin;
+        var overallHostess = overallPeak >= effectiveNorm ? 1 : 0;
+        var overallBartenders = overallPeak >= effectiveNorm * 2 ? 2 : 1;
+
+        return Ok(new
+        {
+            date = targetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            dayOfWeek = RuDayNames[(int)targetDate.DayOfWeek],
+            restaurant,
+            norm = effectiveNorm,
+            minWaiters = effectiveMin,
+            totalCapacity,
+            historyDaysCount = distinctDays,
+            usedSameWeekdayOnly,
+            peakGuests = overallPeak,
+            recommendedRoles = new
+            {
+                waiters = overallWaiters,
+                hostess = overallHostess,
+                bartenders = overallBartenders,
+                total = overallWaiters + overallHostess + overallBartenders,
+            },
+            halfShifts = new[]
+            {
+                BuildHalfShift("Дневная полусмена", "10:00–16:00", dayHalf),
+                BuildHalfShift("Вечерняя полусмена", "16:00–23:00", eveningHalf),
+            },
+            peakIntervals,
+            lowLoadIntervals,
+            hours = hoursList,
+        });
+    }
 
     private sealed record VenueDefinition(
         string Id,

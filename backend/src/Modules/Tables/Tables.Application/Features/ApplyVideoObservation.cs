@@ -16,7 +16,9 @@ public sealed record ApplyVideoObservationCommand(
     double VideoPositionSeconds,
     DateTimeOffset Timestamp,
     string? ActionId = null,
-    string RestaurantId = "default") : ICommand;
+    string RestaurantId = "default",
+    string? ServiceState = null,
+    IReadOnlyList<VideoObservationEvent>? ServiceEvents = null) : ICommand;
 
 public sealed class ApplyVideoObservationHandler(ITableSessionRepository repository)
     : ICommandHandler<TableSessionStateDto, ApplyVideoObservationCommand>
@@ -47,7 +49,9 @@ public sealed class ApplyVideoObservationHandler(ITableSessionRepository reposit
             command.Freshness,
             command.VideoPositionSeconds,
             command.Timestamp,
-            command.ActionId);
+            command.ActionId,
+            command.ServiceState,
+            command.ServiceEvents);
 
         if (applyResult.IsFailure)
             return Result.Failure<TableSessionStateDto, string>(applyResult.Error);
