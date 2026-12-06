@@ -121,6 +121,8 @@ public sealed partial class PlatformController(
                 .ToList();
 
             var orderedEvents = allEvents
+                .Where(e => !(string.Equals(e.EventType, "StaffApproached", StringComparison.Ordinal)
+                              && (e.Description?.Contains('#') == true)))
                 .OrderByDescending(e => e.Timestamp)
                 .Take(200)
                 .ToList();
@@ -513,9 +515,7 @@ public sealed partial class PlatformController(
 
         return evt.EventType switch
         {
-            "StaffApproached" => parsed.HasValue
-                ? ((evt.Description?.Contains('#') == true ? (parsed.Value, "подход") : (Math.Round(parsed.Value, 1), "сек")))
-                : (1, "подход"),
+            "StaffApproached" => (Math.Round(parsed ?? evt.VideoPositionSeconds ?? 0, 1), "сек"),
             "SlaOverdue" => (Math.Round(parsed ?? evt.VideoPositionSeconds ?? 0, 1), "сек"),
             "ServiceStarted" => (Math.Round(evt.VideoPositionSeconds ?? 0, 1), "сек"),
             "CleaningCompleted" => (Math.Round(parsed ?? 0, 1), "сек"),

@@ -1,13 +1,12 @@
 import { Link } from "react-router-dom";
-import type { VenueId } from "@/shared/api/contracts";
+import type { HourlyOccupancyPoint, VenueId } from "@/shared/api/contracts";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
-import { FilterBar } from "@/shared/ui/FilterBar";
 import { DataFreshnessBanner } from "@/shared/ui/DataFreshnessBanner";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
 import { StatStrip } from "@/shared/ui/StatCard";
-import { PageHead } from "@/widgets/app-shell/PageHead";
+import { ModulePageHead } from "@/widgets/app-shell/ModulePageHead";
 import { CameraVideoPanel } from "@/widgets/camera-video/CameraVideoPanel";
 import { HourlyChart } from "@/widgets/occupancy-charts/HourlyChart";
 import { WeeklyHeatmap } from "@/widgets/occupancy-charts/WeeklyHeatmap";
@@ -15,11 +14,11 @@ import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 
 export function OccupancyPage() {
-  const { restaurant, period, periodLabel, dataDate, params, url, go, setFilter } =
+  const { restaurant, period, periodLabel, dataDate, params, url, setFilter } =
     useRouter();
   const {
-    modules,
     cameras,
+    staffPosts,
     scenariosByVenue,
     hourlyOccupancyByVenue,
     heatmapByVenue,
@@ -68,6 +67,82 @@ export function OccupancyPage() {
       ? summary.peakGuests
       : Math.max(0, ...hourlyPoints.map((p) => p.maxGuests));
 
+  const occupiedCount = evaluation.tables.filter((t) => t.state === "occupied").length;
+  const venueStaffPosts = staffPosts.filter(
+    (p) => p.venue === venueId && p.zoneType === "staff_post"
+  );
+  const activePosts = venueStaffPosts.filter((p) => p.presentNow);
+  const activeWaiters = activePosts.filter((p) => p.role.toLowerCase().includes("офиц"));
+  const activeWaitersCount =
+    activeWaiters.length > 0 ? activeWaiters.length : activePosts.length;
+  const guestsPerWaiter =
+    activeWaitersCount > 0
+      ? Math.round((totalGuests / activeWaitersCount) * 10) / 10
+      : null;
+
+  const isEntranceCamera = Boolean(
+    activeCamera &&
+      (activeCamera.id.startsWith("entrance") ||
+        activeCamera.code.toLowerCase().includes("вход") ||
+        activeCamera.name.toLowerCase().includes("вход"))
+  );
+
+  const baselineHourly: HourlyOccupancyPoint[] =
+    heatmapRows.length > 1
+      ? hourlyPoints.map((pt) => {
+          const vals = heatmapRows
+            .map((r) => r.hours.find((h) => h.hour === pt.hour))
+            .filter((h): h is HourlyOccupancyPoint => Boolean(h && h.hasData));
+          if (vals.length === 0) return { ...pt, maxGuests: 0, avgGuests: 0, hasData: false };
+          const avgMax = Math.round(
+            (vals.reduce((s, h) => s + h.maxGuests, 0) / vals.length) * 10
+          ) / 10;
+          return { ...pt, maxGuests: avgMax, hasData: true };
+        })
+      : [];
+
+  const visibleBaselineHourly = hourFilter
+    ? baselineHourly.filter((p) => {
+        const h = Number(hourFilter);
+        return p.hour >= h && p.hour <= h + 1;
+      })
+    : baselineHourly;
+
+  const countRolePosts = (keywords: string[]) => {
+    const matching = venueStaffPosts.filter((p) =>
+      keywords.some((kw) => p.role.toLowerCase().includes(kw))
+    );
+    if (matching.length === 0) return "—";
+    const onPost = matching.filter((p) => p.presentNow).length;
+    return `${onPost} из ${matching.length}`;
+  };
+
+  const teamRows = [
+    {
+      role: "Официанты",
+      onPosts: countRolePosts(["офиц", "зал"]),
+      load:
+        guestsPerWaiter !== null
+          ? `${guestsPerWaiter} гостей / сотрудника`
+          : `Норматив: ${rules.guests} гост.`,
+    },
+    {
+      role: "Хостес",
+      onPosts: countRolePosts(["хостес", "вход"]),
+      load: "Входящий поток",
+    },
+    {
+      role: "Бармен",
+      onPosts: countRolePosts(["бар"]),
+      load: "По заказам бара",
+    },
+    {
+      role: "Кухня",
+      onPosts: countRolePosts(["кухн", "повар"]),
+      load: "По рабочим постам",
+    },
+  ];
+
   function handleExport() {
     const report = createAndDownloadReport({
       module: "occupancy",
@@ -89,28 +164,15 @@ export function OccupancyPage() {
 
   return (
     <>
-      <PageHead
+      <ModulePageHead
         title="Загрузка зала"
-        subtitle={modules.occupancy.intro}
-        extra={
-          <Link className="btn" to={url("forecast")}>
-            <Icon name="calendar" />
-            <span>План смены</span>
-          </Link>
-        }
+        backTo={url("occupancy", { camera: null })}
+        cameras={cameras}
+        selectedCameraId={activeCamera?.id ?? "hall-01"}
+        onSelectCamera={(camId) => setFilter("camera", camId)}
+        zoneMeta={activeCamera?.zone}
         onExport={handleExport}
       />
-
-      <div className="camera-context">
-        <Icon name="camera" />
-        <strong>{activeCamera?.name ?? "Основной зал"}</strong>
-        <span>
-          {activeCamera?.code ?? "CAM 01"} · {activeCamera?.zone}
-        </span>
-        <Link className="text-link" to={url("occupancy", { camera: null })}>
-          Выбрать другую камеру
-        </Link>
-      </div>
 
       <DataFreshnessBanner
         camera={activeCamera}
@@ -119,74 +181,92 @@ export function OccupancyPage() {
         qualityIssues={scenario.qualityIssues}
       />
 
-      <FilterBar onReset={() => go("occupancy", { camera: activeCamera?.id ?? "hall-01" })}>
-        <label className="field">
-          Камера
-          <select
-            className="control"
-            value={activeCamera?.id ?? "hall-01"}
-            onChange={(e) => setFilter("camera", e.target.value)}
-          >
-            {cameras.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="field">
-          Час
-          <select
-            className="control"
-            value={hourFilter}
-            onChange={(e) => setFilter("hour", e.target.value)}
-          >
-            <option value="">Весь день</option>
-            {hourlyPoints.map((pt) => (
-              <option key={pt.hour} value={String(pt.hour)}>
-                {pt.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </FilterBar>
-
       <StatStrip
-        items={[
-          {
-            label: "Гостей в зале",
-            value: totalGuests,
-            sub:
-              standingGuests > 0
-                ? `За столами: ${evaluation.seatedGuests} · стоящих/бар: ${standingGuests}`
-                : `На ${formatVideoSeconds(currentTime)} ролика`,
-          },
-          {
-            label: "Посадочных мест занято",
-            value: `${occPct}%`,
-            sub: `${evaluation.seatedGuests} из ${totalCap} мест`,
-          },
-          {
-            label: "Пиковая загрузка",
-            value: `${peak} гостей`,
-            sub: "Максимум за выбранный период",
-          },
-          {
-            label: "Посадок за период",
-            value: summary.totalVisits,
-            sub:
-              summary.avgVisitSeconds !== null
-                ? `Средний визит: ${formatDurationRu(summary.avgVisitSeconds)}`
-                : "По зафиксированным сессиям",
-          },
-        ]}
+        items={
+          isEntranceCamera
+            ? [
+                {
+                  label: "Вошли",
+                  value: Math.max(totalGuests, summary.totalVisits),
+                  sub: "Поток входной группы",
+                },
+                {
+                  label: "Вышли",
+                  value: summary.completedVisits,
+                  sub: "Завершённые визиты",
+                },
+                {
+                  label: "В ресторане",
+                  value: totalGuests,
+                  sub: `Занято ${occPct}% мест`,
+                  tone: occPct > 85 ? "warn" : "good",
+                },
+                {
+                  label: "Пик входящего потока",
+                  value: `${peak} гостей`,
+                  sub: "Максимум за выбранный период",
+                },
+              ]
+            : [
+                {
+                  label: "Гостей в зале",
+                  value: totalGuests,
+                  sub:
+                    standingGuests > 0
+                      ? `За столами: ${evaluation.seatedGuests} · стоящих/бар: ${standingGuests}`
+                      : `На ${formatVideoSeconds(currentTime)} ролика`,
+                },
+                {
+                  label: "Посадочных мест занято",
+                  value: `${occPct}%`,
+                  sub: `${evaluation.seatedGuests} из ${totalCap} мест`,
+                  tone: occPct >= 85 ? "warn" : "good",
+                },
+                {
+                  label: "Пиковая загрузка",
+                  value: `${peak} гостей`,
+                  sub: "Максимум за выбранный период",
+                },
+                guestsPerWaiter !== null
+                  ? {
+                      label: "Гостей на официанта",
+                      value: guestsPerWaiter,
+                      sub: `На постах: ${activeWaitersCount} · норма ${rules.guests}`,
+                      tone: guestsPerWaiter > rules.guests ? "critical" : "good",
+                    }
+                  : {
+                      label: "Текущие посадки",
+                      value: occupiedCount,
+                      sub:
+                        summary.avgVisitSeconds !== null
+                          ? `Средний визит: ${formatDurationRu(summary.avgVisitSeconds)}`
+                          : `Всего посадок: ${summary.totalVisits}`,
+                    },
+              ]
+        }
       />
 
       <div className="module-workspace">
         <Panel
           title="Гости в течение дня"
           subtitle="Фактические наблюдения из PostgreSQL по часам"
+          right={
+            <div className="panel-head-controls">
+              <select
+                className="control"
+                aria-label="Интервал часов"
+                value={hourFilter}
+                onChange={(e) => setFilter("hour", e.target.value)}
+              >
+                <option value="">Весь день</option>
+                {hourlyPoints.map((pt) => (
+                  <option key={pt.hour} value={String(pt.hour)}>
+                    {pt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          }
           note={
             hourlyPoints.some((p) => p.hasData)
               ? "Отображаются зафиксированные видеоаналитикой значения за выбранный период."
@@ -194,12 +274,23 @@ export function OccupancyPage() {
           }
         >
           <div className="panel-body">
-            <HourlyChart points={visibleHourlyPoints.length ? visibleHourlyPoints : hourlyPoints} />
+            <HourlyChart
+              points={visibleHourlyPoints.length ? visibleHourlyPoints : hourlyPoints}
+              baselinePoints={
+                visibleBaselineHourly.length ? visibleBaselineHourly : baselineHourly
+              }
+            />
             <div className="legend">
               <span>
                 <i className="current" />
                 Макс. гостей в час
               </span>
+              {baselineHourly.some((b) => b.hasData) ? (
+                <span>
+                  <i style={{ background: "#9aa3af" }} />
+                  Средний профиль сопоставимых дней
+                </span>
+              ) : null}
             </div>
             {hourFilter ? (
               <p className="insight-line">
@@ -233,6 +324,12 @@ export function OccupancyPage() {
                 </p>
               </div>
             ) : null}
+            <div style={{ marginTop: 14 }}>
+              <Link className="btn" to={url("forecast")}>
+                <Icon name="calendar" />
+                <span>План смены</span>
+              </Link>
+            </div>
           </div>
         </Panel>
 
@@ -251,7 +348,7 @@ export function OccupancyPage() {
         </Panel>
       </div>
 
-      <div style={{ marginTop: 22 }}>
+      <div className="two-col" style={{ marginTop: 22 }}>
         <Panel
           title="Загрузка по дням и часам"
           subtitle={
@@ -261,6 +358,41 @@ export function OccupancyPage() {
           }
         >
           <WeeklyHeatmap rows={heatmapRows} onSelectHour={(h) => setFilter("hour", h)} />
+        </Panel>
+
+        <Panel
+          title="Команда и нагрузка"
+          subtitle="Сопоставление активных постов с текущей нагрузкой зала"
+          note="Нагрузка на кухню и бар рассчитывается точнее после подключения POS-системы."
+        >
+          <div className="table-wrap">
+            <table className="data-table compact-table">
+              <thead>
+                <tr>
+                  <th>Должность</th>
+                  <th>На постах</th>
+                  <th>Нагрузка</th>
+                </tr>
+              </thead>
+              <tbody>
+                {teamRows.map((row) => (
+                  <tr key={row.role}>
+                    <td>
+                      <strong>{row.role}</strong>
+                    </td>
+                    <td className="num">{row.onPosts}</td>
+                    <td>{row.load}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div className="panel-body" style={{ paddingTop: 14 }}>
+            <Link className="btn" to={url("forecast")}>
+              <Icon name="calendar" />
+              <span>Рассчитать состав смены</span>
+            </Link>
+          </div>
         </Panel>
       </div>
     </>

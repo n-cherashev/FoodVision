@@ -21,6 +21,7 @@ export function ForecastPage() {
     allEvents,
     hourlyOccupancyByVenue,
     summaryByVenue,
+    staffPosts,
     reviews,
     rules,
     plans,
@@ -88,6 +89,30 @@ export function ForecastPage() {
       : min;
   const totalSeats = allTables.reduce((s, t) => s + t.capacity, 0);
 
+  const activePosts = staffPosts.filter((p) => p.zoneType === "staff_post" && p.presentNow);
+  const countActiveRole = (keywords: string[]) =>
+    activePosts.filter((p) =>
+      keywords.some((kw) => p.role.toLowerCase().includes(kw))
+    ).length;
+
+  const recommendedRoleSummary = [
+    {
+      role: "Официанты",
+      now: countActiveRole(["офиц", "зал"]),
+      peakCount: forecast ? forecast.recommendedRoles.waiters : need,
+    },
+    {
+      role: "Хостес",
+      now: countActiveRole(["хостес", "вход"]),
+      peakCount: forecast ? forecast.recommendedRoles.hostess : peak >= norm ? 1 : 0,
+    },
+    {
+      role: "Бармен",
+      now: countActiveRole(["бар"]),
+      peakCount: forecast ? forecast.recommendedRoles.bartenders : 1,
+    },
+  ];
+
   function handleExport() {
     const report = createAndDownloadReport({
       module: "occupancy",
@@ -131,6 +156,7 @@ export function ForecastPage() {
             true
           )
         }
+        onReset={() => go("forecast")}
       />
 
       <StatStrip
@@ -213,11 +239,36 @@ export function ForecastPage() {
         </Panel>
 
         <Panel
-          title="Рекомендация по полусменам и ролям"
-          subtitle="Учёт норматива нагрузки и минимального состава из RulesConfig"
+          title="Рекомендуемый состав"
+          subtitle="Сводка по ролям и распределение по полусменам из RulesConfig"
           note="Итоговое расписание утверждает управляющий; прогноз служит ориентиром."
         >
           <div className="table-wrap">
+            <table className="data-table compact-table">
+              <thead>
+                <tr>
+                  <th>Должность</th>
+                  <th>Сейчас</th>
+                  <th>В пик</th>
+                </tr>
+              </thead>
+              <tbody>
+                {recommendedRoleSummary.map((item) => (
+                  <tr key={item.role}>
+                    <td>
+                      <strong>{item.role}</strong>
+                    </td>
+                    <td className="num">{activePosts.length > 0 ? item.now : "—"}</td>
+                    <td className="num">
+                      <strong>{item.peakCount}</strong>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+
+          <div className="table-wrap" style={{ borderTop: "1px solid var(--line)" }}>
             <table className="data-table compact-table">
               <thead>
                 <tr>

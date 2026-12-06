@@ -1,20 +1,16 @@
-import type { EventReview, OperationalEvent } from "@/shared/api/contracts";
+import type { OperationalEvent } from "@/shared/api/contracts";
 import { getVenueName } from "@/shared/mocks/directory";
 import { EmptyState } from "@/shared/ui/EmptyState";
 import { Icon } from "@/shared/ui/Icon";
-import { getEventReviewStatus } from "@/entities/event/model";
-import { EventStatusBadge } from "@/entities/event/ui/EventStatusBadge";
 
 interface EventListProps {
   events: OperationalEvent[];
-  reviews: Record<string, EventReview>;
   onSelectEvent: (event: OperationalEvent) => void;
   onResetFilters?: () => void;
 }
 
 export function EventList({
   events,
-  reviews,
   onSelectEvent,
   onResetFilters,
 }: EventListProps) {
@@ -53,7 +49,6 @@ export function EventList({
               {getVenueName(ev.venue)} · {ev.subject}
             </span>
           </span>
-          <EventStatusBadge status={getEventReviewStatus(ev.id, reviews)} />
           <Icon name="chevron" />
         </button>
       ))}

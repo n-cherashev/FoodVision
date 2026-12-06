@@ -681,19 +681,17 @@ function mapEventMeta(evt: BackendTableEventDto): {
         unit: evt.unit ?? "сек",
         actual: realActual,
       };
-    case "StaffApproached": {
-      const isVisitCount = evt.unit === "подход" || evt.description.includes("#");
+    case "StaffApproached":
       return {
         module: "service",
-        title: isVisitCount ? "Повторный подход официанта" : "Первый подход официанта к столу",
+        title: "Первый подход официанта к столу",
         type: "Подход",
         icon: "service",
         color: "blue",
         normKey: "approach",
-        unit: evt.unit ?? (isVisitCount ? "подход" : "сек"),
+        unit: evt.unit ?? "сек",
         actual: realActual,
       };
-    }
     case "ServiceStarted":
       return {
         module: "service",
@@ -1031,8 +1029,16 @@ export function mapOverviewToFrontendState(
       if (!sessionMap.has(sess.tableId)) sessionMap.set(sess.tableId, sess);
     }
 
+    const visibleEvents = v.events.filter(
+      (evt) =>
+        !(
+          evt.eventType === "StaffApproached" &&
+          (evt.unit === "подход" || evt.description.includes("#"))
+        )
+    );
+
     const eventsByTable = new Map<string, BackendTableEventDto[]>();
-    for (const evt of v.events) {
+    for (const evt of visibleEvents) {
       const arr = eventsByTable.get(evt.tableId) ?? [];
       arr.push(evt);
       eventsByTable.set(evt.tableId, arr);
@@ -1179,7 +1185,7 @@ export function mapOverviewToFrontendState(
       });
     }
 
-    const scenarioEvents: VideoScenarioEvent[] = v.events.map((e) => {
+    const scenarioEvents: VideoScenarioEvent[] = visibleEvents.map((e) => {
       const meta = mapEventMeta(e);
       return {
         id: e.id,
@@ -1204,7 +1210,7 @@ export function mapOverviewToFrontendState(
       };
     });
 
-    v.events.forEach((rawEvt, idx) => {
+    visibleEvents.forEach((rawEvt, idx) => {
       const ev = scenarioEvents[idx];
       const normRaw = rules[ev.normKey];
       const normValue =

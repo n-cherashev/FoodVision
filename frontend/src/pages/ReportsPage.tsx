@@ -141,7 +141,7 @@ export function ReportsPage() {
             <div>
               <h3>События</h3>
               <p className="small muted" style={{ marginTop: 8, lineHeight: 1.7 }}>
-                Время, объект, фактическое значение, норматив, статус проверки и комментарий.
+                Время, объект, фактическое значение и норматив.
               </p>
             </div>
             <div className="insight-line">

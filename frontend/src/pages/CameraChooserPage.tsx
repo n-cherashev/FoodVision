@@ -10,7 +10,7 @@ import { createAndDownloadReport } from "@/features/report-export/exportWorkbook
 import { PageHead } from "@/widgets/app-shell/PageHead";
 
 interface CameraChooserPageProps {
-  moduleId: ModuleId;
+  moduleId: ModuleId | "staff";
 }
 
 export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
@@ -29,12 +29,22 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
     stopObservation,
   } = useAppData();
 
-  const mod = modules[moduleId];
-  const visibleCameras = cameras.filter((c) => c.modules.includes(moduleId));
+  const mod =
+    moduleId === "staff"
+      ? {
+          id: "staff" as const,
+          name: "Работа персонала",
+          icon: "staff" as const,
+          intro:
+            "Обезличенный контроль присутствия на стационарных постах, перерывов и использования телефона по зонам и ролям.",
+        }
+      : modules[moduleId];
+  const visibleCameras =
+    moduleId === "staff" ? cameras : cameras.filter((c) => c.modules.includes(moduleId));
 
   function handleExport() {
     const report = createAndDownloadReport({
-      module: moduleId,
+      module: moduleId === "staff" ? "service" : moduleId,
       withMetrics: true,
       withEvents: true,
       scope: restaurant,
@@ -53,7 +63,13 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
 
   return (
     <>
-      <PageHead title={mod.name} subtitle={mod.intro} onExport={handleExport} />
+      <PageHead
+        title={mod.name}
+        subtitle={mod.intro}
+        backTo={url("home")}
+        backLabel="Вернуться к мониторингу"
+        onExport={handleExport}
+      />
 
       <div className="view-heading spread wrap">
         <div>

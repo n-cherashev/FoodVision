@@ -1,43 +1,69 @@
 import type {
-  EventReview,
   ModuleId,
   ModuleMeta,
+  OccupancySessionItem,
   OperationalEvent,
   VideoScenario,
 } from "@/shared/api/contracts";
 import { apiUrl } from "@/shared/api/backendClient";
+import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { getVenueName } from "@/shared/mocks/directory";
+import { Badge } from "@/shared/ui/Badge";
 import { ModalDialog } from "@/shared/ui/Dialog";
 import { Icon } from "@/shared/ui/Icon";
-import { EVENT_STATUS_META, getEventReviewStatus } from "@/entities/event/model";
-import { EventStatusBadge } from "@/entities/event/ui/EventStatusBadge";
-import { ReviewForm } from "@/features/event-review/ReviewForm";
 import { CameraVideoPanel } from "@/widgets/camera-video/CameraVideoPanel";
 
 interface EventDrawerProps {
   event: OperationalEvent | null;
   scenario: VideoScenario | null;
+  sessions?: OccupancySessionItem[];
   currentTime: number;
-  review?: EventReview;
-  defaultOwner: string;
   modules: Record<ModuleId, ModuleMeta>;
   onTimeChange: (seconds: number) => void;
-  onSaveReview: (eventId: string, review: EventReview) => void;
   onClose: () => void;
+}
+
+function findMatchingSession(
+  event: OperationalEvent | null,
+  sessions: OccupancySessionItem[]
+): OccupancySessionItem | null {
+  if (!event?.tableCode || sessions.length === 0) return null;
+  const tableSessions = sessions.filter((s) => s.tableId === event.tableCode);
+  if (tableSessions.length === 0) return null;
+
+  const seek = event.seekSeconds;
+  if (seek === undefined || !Number.isFinite(seek)) {
+    return tableSessions[0];
+  }
+
+  const exact = tableSessions.find(
+    (s) => seek >= s.startedAt - 2 && seek <= (s.endedAt ?? Number.POSITIVE_INFINITY) + 15
+  );
+  if (exact) return exact;
+
+  return tableSessions.reduce((best, cur) => {
+    const bestDist = Math.min(
+      Math.abs(seek - best.startedAt),
+      best.endedAt !== null ? Math.abs(seek - best.endedAt) : Number.POSITIVE_INFINITY
+    );
+    const curDist = Math.min(
+      Math.abs(seek - cur.startedAt),
+      cur.endedAt !== null ? Math.abs(seek - cur.endedAt) : Number.POSITIVE_INFINITY
+    );
+    return curDist < bestDist ? cur : best;
+  });
 }
 
 export function EventDrawer({
   event,
   scenario,
+  sessions = [],
   currentTime,
-  review,
-  defaultOwner,
   modules,
   onTimeChange,
-  onSaveReview,
   onClose,
 }: EventDrawerProps) {
-  const currentStatus = event ? getEventReviewStatus(event.id, review ? { [event.id]: review } : {}) : "new";
+  const matchedSession = findMatchingSession(event, sessions);
 
   return (
     <ModalDialog
@@ -66,8 +92,7 @@ export function EventDrawer({
           </div>
 
           <div className="dialog-body">
-            <EventStatusBadge status={currentStatus} />
-            <p className="small" style={{ lineHeight: 1.7, marginTop: 16 }}>
+            <p className="small" style={{ lineHeight: 1.7 }}>
               {event.description}
             </p>
 
@@ -94,6 +119,51 @@ export function EventDrawer({
               </div>
             </div>
 
+            {matchedSession ? (
+              <div className="detail-section" style={{ marginTop: 0, marginBottom: 18 }}>
+                <h3>Данные визита (сессия)</h3>
+                <div className="detail-facts" style={{ margin: "10px 0 0" }}>
+                  <div>
+                    <span>Стол</span>
+                    <strong>{matchedSession.tableId}</strong>
+                  </div>
+                  <div>
+                    <span>Макс. гостей</span>
+                    <strong>{matchedSession.maxPeople}</strong>
+                  </div>
+                  <div>
+                    <span>Интервал ролика</span>
+                    <strong>
+                      {formatVideoSeconds(matchedSession.startedAt)} –{" "}
+                      {matchedSession.endedAt !== null
+                        ? formatVideoSeconds(matchedSession.endedAt)
+                        : "активно"}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>1-й подход</span>
+                    <strong>
+                      {matchedSession.firstContactAt !== null ? (
+                        <Badge color={matchedSession.slaViolated ? "red" : "green"}>
+                          {formatDurationRu(matchedSession.firstContactAt)}
+                        </Badge>
+                      ) : (
+                        "—"
+                      )}
+                    </strong>
+                  </div>
+                  <div>
+                    <span>Подходов персонала</span>
+                    <strong>{matchedSession.staffVisitsCount}</strong>
+                  </div>
+                  <div>
+                    <span>Уборка</span>
+                    <strong>{formatDurationRu(matchedSession.cleaningDurationSeconds)}</strong>
+                  </div>
+                </div>
+              </div>
+            ) : null}
+
             {event.clipUrl ? (
               <div className="detail-section" style={{ marginBottom: 16 }}>
                 <h3>Сохранённый видеоэпизод события</h3>
@@ -119,27 +189,6 @@ export function EventDrawer({
               focusSeconds={event.seekSeconds}
               compact
             />
-
-            <ReviewForm
-              key={event.id}
-              initialReview={review}
-              defaultOwner={defaultOwner}
-              onSave={(next) => onSaveReview(event.id, next)}
-            />
-
-            {review?.updated ? (
-              <div className="audit-log">
-                {review.updated} · {review.owner}
-                <br />
-                {EVENT_STATUS_META[review.status].label}
-                {review.note ? (
-                  <>
-                    <br />
-                    {review.note}
-                  </>
-                ) : null}
-              </div>
-            ) : null}
           </div>
         </>
       ) : null}

@@ -1,10 +1,5 @@
-import type { EventReviewStatus, ModuleId } from "@/shared/api/contracts";
-import {
-  EVENT_STATUS_META,
-  filterOperationalEvents,
-  getEventReviewStatus,
-} from "@/entities/event/model";
-import { EventStatusBadge } from "@/entities/event/ui/EventStatusBadge";
+import type { ModuleId } from "@/shared/api/contracts";
+import { filterOperationalEvents } from "@/entities/event/model";
 import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { getVenueName, MODULES } from "@/shared/mocks/directory";
@@ -29,13 +24,11 @@ export function EventsPage() {
   } = useAppData();
 
   const eventModule = (params.get("eventModule") ?? "") as ModuleId | "";
-  const eventStatus = (params.get("eventStatus") ?? "") as EventReviewStatus | "";
   const cameraFilter = params.get("camera") ?? "";
   const searchQuery = params.get("search") ?? "";
 
   const filtered = filterOperationalEvents(allEvents, reviews, {
     eventModule,
-    eventStatus,
     camera: cameraFilter || null,
     search: searchQuery,
   });
@@ -63,7 +56,7 @@ export function EventsPage() {
     <>
       <PageHead
         title="События"
-        subtitle="Отклонения от нормативов, видеоэпизоды и решения управляющего."
+        subtitle="События видеоаналитики, отклонения от нормативов и видеоэпизоды."
         onExport={handleExport}
       />
 
@@ -79,24 +72,6 @@ export function EventsPage() {
             {(Object.entries(MODULES) as [ModuleId, { name: string }][]).map(([k, v]) => (
               <option key={k} value={k}>
                 {v.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="field">
-          Статус
-          <select
-            className="control"
-            value={eventStatus}
-            onChange={(e) => setFilter("eventStatus", e.target.value)}
-          >
-            <option value="">Все статусы</option>
-            {(
-              Object.entries(EVENT_STATUS_META) as [EventReviewStatus, { label: string }][]
-            ).map(([k, meta]) => (
-              <option key={k} value={k}>
-                {meta.label}
               </option>
             ))}
           </select>
@@ -132,7 +107,7 @@ export function EventsPage() {
 
       <Panel
         title={`Найдено событий: ${filtered.length}`}
-        subtitle="Нажмите «Проверить», чтобы открыть видеоэпизод и зафиксировать решение."
+        subtitle="Нажмите «Открыть», чтобы просмотреть видеоэпизод и детали визита."
       >
         <div className="table-wrap">
           <table className="data-table">
@@ -142,48 +117,56 @@ export function EventsPage() {
                 <th>Событие</th>
                 <th>Ресторан / камера</th>
                 <th>Факт / норматив</th>
-                <th>Статус</th>
                 <th />
               </tr>
             </thead>
             <tbody>
               {filtered.length ? (
-                filtered.map((ev) => (
-                  <tr key={ev.id}>
-                    <td className="num">
-                      {ev.time}
-                      <div className="small muted">{ev.date}</div>
-                    </td>
-                    <td>
-                      <strong>{ev.title}</strong>
-                      <div className="small muted">
-                        {MODULES[ev.module].name} · {ev.subject}
-                      </div>
-                    </td>
-                    <td>
-                      {getVenueName(ev.venue)}
-                      <div className="small muted">Основной зал</div>
-                    </td>
-                    <td className="num">
-                      {ev.actual} / {ev.norm} {ev.unitLabel}
-                    </td>
-                    <td>
-                      <EventStatusBadge status={getEventReviewStatus(ev.id, reviews)} />
-                    </td>
-                    <td>
-                      <button
-                        type="button"
-                        className="btn small-btn"
-                        onClick={() => openEventModal(ev.id)}
-                      >
-                        Проверить
-                      </button>
-                    </td>
-                  </tr>
-                ))
+                filtered.map((ev) => {
+                  const camName =
+                    cameras.find((c) => c.id === ev.camera && c.venueId === ev.venue)?.name ??
+                    "Основной зал";
+                  return (
+                    <tr
+                      key={ev.id}
+                      className="is-clickable"
+                      onClick={() => openEventModal(ev.id)}
+                    >
+                      <td className="num">
+                        {ev.time}
+                        <div className="small muted">{ev.date}</div>
+                      </td>
+                      <td>
+                        <strong>{ev.title}</strong>
+                        <div className="small muted">
+                          {MODULES[ev.module].name} · {ev.subject}
+                        </div>
+                      </td>
+                      <td>
+                        {getVenueName(ev.venue)}
+                        <div className="small muted">{camName}</div>
+                      </td>
+                      <td className="num">
+                        {ev.actual} / {ev.norm} {ev.unitLabel}
+                      </td>
+                      <td>
+                        <button
+                          type="button"
+                          className="btn small-btn"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEventModal(ev.id);
+                          }}
+                        >
+                          Открыть
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })
               ) : (
                 <tr>
-                  <td colSpan={6}>Событий по выбранным условиям нет. Измените фильтры.</td>
+                  <td colSpan={5}>Событий по выбранным условиям нет. Измените фильтры.</td>
                 </tr>
               )}
             </tbody>

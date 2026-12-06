@@ -11,7 +11,6 @@ import type {
 } from "@/shared/api/contracts";
 import { triggerWorkbookDownload, type XlsxSheet } from "@/shared/lib/xlsx";
 import { getVenueName, MODULES } from "@/shared/mocks/directory";
-import { EVENT_STATUS_META, getEventReviewStatus } from "@/entities/event/model";
 import { getTableStateLabel } from "@/entities/table/model";
 
 export interface BuildReportInput {
@@ -47,7 +46,6 @@ export function buildReportSheets(input: BuildReportInput): XlsxSheet[] {
     tables,
     hourlyOccupancy = [],
     events,
-    reviews,
     forecastContext,
   } = input;
 
@@ -142,27 +140,18 @@ export function buildReportSheets(input: BuildReportInput): XlsxSheet[] {
           "Факт",
           "Норматив",
           "Единица",
-          "Статус",
-          "Ответственный",
-          "Комментарий",
         ],
-        ...filtered.map((e) => {
-          const st = getEventReviewStatus(e.id, reviews);
-          return [
-            e.date,
-            e.time,
-            getVenueName(e.venue),
-            MODULES[e.module].name,
-            e.title,
-            e.subject,
-            e.actual,
-            e.norm,
-            e.unitLabel,
-            EVENT_STATUS_META[st].label,
-            reviews[e.id]?.owner ?? "",
-            reviews[e.id]?.note ?? "",
-          ];
-        }),
+        ...filtered.map((e) => [
+          e.date,
+          e.time,
+          getVenueName(e.venue),
+          MODULES[e.module].name,
+          e.title,
+          e.subject,
+          e.actual,
+          e.norm,
+          e.unitLabel,
+        ]),
       ],
     ]);
   }

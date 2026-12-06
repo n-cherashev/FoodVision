@@ -283,16 +283,11 @@ def _process_venue_video(
             unit = "сек"
             if etype == "StaffApproached":
                 if "#" in desc:
-                    unit = "подход"
-                    try:
-                        actual = float(desc.split("#")[-1].strip().split()[0])
-                    except Exception:
-                        actual = 1.0
-                else:
-                    try:
-                        actual = float(desc.replace(",", ".").split()[-2])
-                    except Exception:
-                        actual = evt_vt
+                    continue
+                try:
+                    actual = float(desc.replace(",", ".").split()[-2])
+                except Exception:
+                    actual = evt_vt
             _add_event(table_id, etype, evt_vt, desc, clip_url=clip, actual_val=actual, unit=unit)
 
     def _fake_start_session(name: str, started_at: float, max_people: int, **kwargs) -> None:

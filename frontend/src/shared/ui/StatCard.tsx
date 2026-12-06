@@ -2,7 +2,7 @@ export interface StatItem {
   label: string;
   value: string | number;
   sub?: string;
-  tone?: "good" | "warn" | "";
+  tone?: "good" | "warn" | "critical" | "";
 }
 
 interface StatStripProps {
@@ -17,7 +17,8 @@ export function StatStrip({ items }: StatStripProps) {
           <div className="stat-label">{item.label}</div>
           <div className="stat-value num">{item.value}</div>
           <div className={`stat-sub ${item.tone ?? ""}`.trim()}>
-            {item.sub ?? "За выбранный период"}
+            <span className="stat-dot" aria-hidden="true" />
+            <span>{item.sub ?? "За выбранный период"}</span>
           </div>
         </div>
       ))}

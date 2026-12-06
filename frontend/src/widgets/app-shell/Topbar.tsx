@@ -100,8 +100,8 @@ export function Topbar({
 
         <Link
           className={`btn ghost icon-only bell ${criticalAlertsCount > 0 ? "has-critical" : ""}`}
-          to={url("events", { eventStatus: "new" })}
-          aria-label="Новые события"
+          to={url("events")}
+          aria-label="События"
         >
           <Icon name="bell" />
           {criticalAlertsCount > 0 ? (

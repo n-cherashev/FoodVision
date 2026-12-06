@@ -402,14 +402,6 @@ class TableServiceStateMachine:
                 ):
                     self.staff_visits_count += 1
                     self._current_visit_counted = True
-                    events.append(
-                        ServiceTransitionEvent(
-                            table_id=self.table_id,
-                            event_type="StaffApproached",
-                            video_time=video_time,
-                            description=f"Подход официанта к столу #{self.staff_visits_count}",
-                        )
-                    )
 
         elif self.state == ServiceState.NEEDS_CLEANING:
             if seated_held + 1e-9 >= self.seat_confirm_seconds:

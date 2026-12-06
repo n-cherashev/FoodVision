@@ -1,30 +1,25 @@
-import { Link } from "react-router-dom";
 import type { VenueId } from "@/shared/api/contracts";
 import { filterOperationalEvents } from "@/entities/event/model";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { Badge } from "@/shared/ui/Badge";
 import { DataFreshnessBanner } from "@/shared/ui/DataFreshnessBanner";
-import { FilterBar } from "@/shared/ui/FilterBar";
-import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
 import { StatStrip } from "@/shared/ui/StatCard";
-import { PageHead } from "@/widgets/app-shell/PageHead";
+import { ModulePageHead } from "@/widgets/app-shell/ModulePageHead";
 import { CameraVideoPanel } from "@/widgets/camera-video/CameraVideoPanel";
 import { EventList } from "@/widgets/events-list/EventList";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 
 export function ServicePage() {
-  const { restaurant, period, periodLabel, dataDate, params, url, go, setFilter } =
+  const { restaurant, period, periodLabel, dataDate, params, url, setFilter } =
     useRouter();
   const {
-    modules,
     cameras,
     scenariosByVenue,
     hourlyOccupancyByVenue,
     summaryByVenue,
-    sessionsByVenue,
     videoTimes,
     setVideoTime,
     rules,
@@ -40,7 +35,6 @@ export function ServicePage() {
   const currentTime = videoTimes[venueId];
   const evaluation = scenario.evaluateAt(currentTime, rules);
   const summary = summaryByVenue[venueId];
-  const sessions = sessionsByVenue[venueId] ?? [];
 
   const stageFilter = params.get("stage") ?? "";
   const onlyDelays = params.get("delays") === "1";
@@ -59,6 +53,11 @@ export function ServicePage() {
   const serviceEvents = filterOperationalEvents(allEvents, reviews, {
     module: "service",
     camera: activeCamera?.id ?? null,
+  }).filter((ev) => {
+    if (stageFilter === "approach" && ev.key !== "approach") return false;
+    if (stageFilter === "clean" && ev.key !== "clean") return false;
+    if (onlyDelays && ev.color !== "red" && ev.actual <= ev.norm) return false;
+    return true;
   });
 
   const avgApproachMinutes =
@@ -138,22 +137,15 @@ export function ServicePage() {
 
   return (
     <>
-      <PageHead
+      <ModulePageHead
         title="Обслуживание гостей"
-        subtitle={modules.service.intro}
+        backTo={url("service", { camera: null })}
+        cameras={cameras}
+        selectedCameraId={activeCamera?.id ?? "hall-01"}
+        onSelectCamera={(camId) => setFilter("camera", camId)}
+        zoneMeta={activeCamera?.zone}
         onExport={handleExport}
       />
-
-      <div className="camera-context">
-        <Icon name="camera" />
-        <strong>{activeCamera?.name ?? "Основной зал"}</strong>
-        <span>
-          {activeCamera?.code ?? "CAM 01"} · {activeCamera?.zone}
-        </span>
-        <Link className="text-link" to={url("service", { camera: null })}>
-          Выбрать другую камеру
-        </Link>
-      </div>
 
       <DataFreshnessBanner
         camera={activeCamera}
@@ -161,48 +153,6 @@ export function ServicePage() {
         qualityStatus={scenario.qualityStatus}
         qualityIssues={scenario.qualityIssues}
       />
-
-      <FilterBar
-        onReset={() => go("service", { camera: activeCamera?.id ?? "hall-01" })}
-        right={
-          <label className="row small">
-            <input
-              type="checkbox"
-              checked={onlyDelays}
-              onChange={(e) => setFilter("delays", e.target.checked ? "1" : null)}
-            />
-            Только задержки
-          </label>
-        }
-      >
-        <label className="field">
-          Камера
-          <select
-            className="control"
-            value={activeCamera?.id ?? "hall-01"}
-            onChange={(e) => setFilter("camera", e.target.value)}
-          >
-            {cameras.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="field">
-          Этап
-          <select
-            className="control"
-            value={stageFilter}
-            onChange={(e) => setFilter("stage", e.target.value)}
-          >
-            <option value="">Все этапы</option>
-            <option value="approach">Первый подход</option>
-            <option value="clean">Уборка</option>
-          </select>
-        </label>
-      </FilterBar>
 
       <StatStrip
         items={[
@@ -212,7 +162,7 @@ export function ServicePage() {
             sub: `Норматив — ${rules.approach} мин`,
             tone:
               avgApproachMinutes !== null && avgApproachMinutes > rules.approach
-                ? "warn"
+                ? "critical"
                 : "good",
           },
           {
@@ -224,7 +174,7 @@ export function ServicePage() {
             label: "Подходов персонала",
             value: summary.totalApproaches,
             sub: `Всего посадок: ${summary.totalVisits} · нарушений SLA: ${summary.slaViolationsCount}`,
-            tone: summary.slaViolationsCount > 0 ? "warn" : "good",
+            tone: summary.slaViolationsCount > 0 ? "critical" : "good",
           },
           {
             label: "Посадок в работе",
@@ -303,8 +253,33 @@ export function ServicePage() {
         </Panel>
       </div>
 
-      <div className="two-col" style={{ marginTop: 22 }}>
-        <Panel title="Текущие посадки" subtitle="Занятые столы в реальном времени">
+      <div style={{ marginTop: 22 }}>
+        <Panel
+          title="Текущие посадки"
+          subtitle="Занятые столы в реальном времени"
+          right={
+            <div className="panel-head-controls">
+              <select
+                className="control"
+                aria-label="Этап обслуживания"
+                value={stageFilter}
+                onChange={(e) => setFilter("stage", e.target.value)}
+              >
+                <option value="">Все этапы</option>
+                <option value="approach">Первый подход</option>
+                <option value="clean">Уборка</option>
+              </select>
+              <label className="row small" style={{ gap: 8 }}>
+                <input
+                  type="checkbox"
+                  checked={onlyDelays}
+                  onChange={(e) => setFilter("delays", e.target.checked ? "1" : null)}
+                />
+                Только задержки
+              </label>
+            </div>
+          }
+        >
           <div className="table-wrap">
             <table className="data-table compact-table">
               <thead>
@@ -356,54 +331,6 @@ export function ServicePage() {
             </table>
           </div>
         </Panel>
-
-        <Panel title="История визитов (сессии)" subtitle="Фактические посадки, зафиксированные в БД">
-          <div className="table-wrap">
-            <table className="data-table compact-table">
-              <thead>
-                <tr>
-                  <th>Стол</th>
-                  <th>Макс. гостей</th>
-                  <th>Интервал ролика</th>
-                  <th>1-й подход</th>
-                  <th>Подходов</th>
-                  <th>Уборка</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sessions.length ? (
-                  sessions.slice(0, 8).map((s) => (
-                    <tr key={s.id}>
-                      <td>
-                        <strong>{s.tableId}</strong>
-                      </td>
-                      <td>{s.maxPeople}</td>
-                      <td className="num">
-                        {formatVideoSeconds(s.startedAt)} –{" "}
-                        {s.endedAt !== null ? formatVideoSeconds(s.endedAt) : "активно"}
-                      </td>
-                      <td>
-                        {s.firstContactAt !== null ? (
-                          <Badge color={s.slaViolated ? "red" : "green"}>
-                            {formatDurationRu(s.firstContactAt)}
-                          </Badge>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                      <td>{s.staffVisitsCount}</td>
-                      <td>{formatDurationRu(s.cleaningDurationSeconds)}</td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan={6}>Зафиксированных визитов пока нет.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
       </div>
 
       <div style={{ marginTop: 22 }}>
@@ -413,7 +340,6 @@ export function ServicePage() {
         >
           <EventList
             events={serviceEvents}
-            reviews={reviews}
             onSelectEvent={(ev) => openEventModal(ev.id)}
           />
         </Panel>

@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { Navigate, Outlet } from "react-router-dom";
 import { Icon } from "@/shared/ui/Icon";
-import { getEventReviewStatus } from "@/entities/event/model";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 import { Sidebar } from "@/widgets/app-shell/Sidebar";
@@ -23,15 +22,14 @@ export function AppLayout() {
     modules,
     venues,
     rules,
-    reviews,
     scenariosByVenue,
     hourlyOccupancyByVenue,
     summaryByVenue,
+    sessionsByVenue,
     videoTimes,
     setVideoTime,
     allTables,
     allEvents,
-    saveReview,
     confirmCleaning,
     activeModal,
     openPeriodModal,
@@ -48,12 +46,8 @@ export function AppLayout() {
     return <Navigate to="/login" replace />;
   }
 
-  const newEventsCount = allEvents.filter(
-    (e) => getEventReviewStatus(e.id, reviews) === "new"
-  ).length;
-  const criticalAlertsCount = allEvents.filter(
-    (e) => e.color === "red" && getEventReviewStatus(e.id, reviews) === "new"
-  ).length;
+  const newEventsCount = allEvents.length;
+  const criticalAlertsCount = allEvents.filter((e) => e.color === "red").length;
 
   const activeTable =
     activeModal?.type === "table"
@@ -130,14 +124,12 @@ export function AppLayout() {
       <EventDrawer
         event={activeEvent}
         scenario={activeEvent ? scenariosByVenue[activeEvent.venue] : null}
+        sessions={activeEvent ? (sessionsByVenue[activeEvent.venue] ?? []) : []}
         currentTime={activeEvent ? videoTimes[activeEvent.venue] : 0}
-        review={activeEvent ? reviews[activeEvent.id] : undefined}
-        defaultOwner={user.name}
         modules={modules}
         onTimeChange={(sec) => {
           if (activeEvent) setVideoTime(activeEvent.venue, sec);
         }}
-        onSaveReview={saveReview}
         onClose={closeModal}
       />
 

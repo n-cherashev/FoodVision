@@ -114,12 +114,12 @@ class LifecycleTransitionsTests(unittest.TestCase):
         snap = sm.update(1, 0, False, 17.0)
         self.assertEqual(snap.service_state, ServiceState.DINING.value)
 
-        # Waiter approach #2: t=25.0 .. t=29.0 -> visits = 2
+        # Waiter approach #2: t=25.0 .. t=29.0 -> visits = 2 (no duplicate StaffApproached event)
         sm.update(1, 1, False, 25.0)
         snap = sm.update(1, 1, False, 29.0)
         self.assertEqual(snap.service_state, ServiceState.DINING.value)
         self.assertEqual(snap.staff_visits_count, 2)
-        self.assertEqual([e.event_type for e in snap.events], ["StaffApproached"])
+        self.assertEqual(snap.events, [])
 
         # Waiter leaves t=30..32
         sm.update(1, 0, False, 30.0)

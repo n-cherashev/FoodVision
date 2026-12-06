@@ -2,12 +2,17 @@ import type { HourlyOccupancyPoint } from "@/shared/api/contracts";
 
 interface HourlyChartProps {
   points: HourlyOccupancyPoint[];
+  baselinePoints?: HourlyOccupancyPoint[];
   forecast?: boolean;
 }
 
 const DEFAULT_HOURS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
 
-export function HourlyChart({ points, forecast = false }: HourlyChartProps) {
+export function HourlyChart({
+  points,
+  baselinePoints,
+  forecast = false,
+}: HourlyChartProps) {
   const series: HourlyOccupancyPoint[] =
     points.length > 0
       ? points
@@ -25,7 +30,8 @@ export function HourlyChart({ points, forecast = false }: HourlyChartProps) {
   const height = 200;
   const pad = 34;
   const values = series.map((p) => p.maxGuests);
-  const rawMax = Math.max(0, ...values);
+  const baselineValues = (baselinePoints ?? []).map((p) => p.maxGuests);
+  const rawMax = Math.max(0, ...values, ...baselineValues);
   const maxVal = Math.max(4, Math.ceil(rawMax / 4) * 4);
   const step = (width - 2 * pad) / Math.max(1, series.length - 1);
 
@@ -34,6 +40,20 @@ export function HourlyChart({ points, forecast = false }: HourlyChartProps) {
     y: height - 30 - (p.maxGuests / maxVal) * (height - 55),
     point: p,
   }));
+
+  const baselineMap = new Map((baselinePoints ?? []).map((b) => [b.hour, b]));
+  const hasBaseline = Boolean(baselinePoints && baselinePoints.some((b) => b.hasData));
+  const baselineStr = hasBaseline
+    ? series
+        .map((p, i) => {
+          const b = baselineMap.get(p.hour);
+          const val = b?.maxGuests ?? 0;
+          const x = pad + i * step;
+          const y = height - 30 - (val / maxVal) * (height - 55);
+          return `${x},${y}`;
+        })
+        .join(" ")
+    : "";
 
   const pointsStr = coords.map((c) => `${c.x},${c.y}`).join(" ");
   const hasAnyData = series.some((p) => p.hasData);
@@ -56,6 +76,15 @@ export function HourlyChart({ points, forecast = false }: HourlyChartProps) {
           </g>
         );
       })}
+      {hasBaseline ? (
+        <polyline
+          points={baselineStr}
+          fill="none"
+          stroke="#9aa3af"
+          strokeWidth="1.75"
+          strokeDasharray="4 4"
+        />
+      ) : null}
       {hasAnyData ? (
         <>
           <polygon

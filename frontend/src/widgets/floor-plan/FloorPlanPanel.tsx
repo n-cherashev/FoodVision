@@ -9,6 +9,7 @@ interface FloorPlanPanelProps {
   statusFilter: PhysicalTableState | "";
   viewMode: "map" | "list";
   rules: RulesConfig;
+  onChangeStatus: (status: PhysicalTableState | "") => void;
   onChangeView: (view: "map" | "list") => void;
   onOpenTable: (table: TableEntity) => void;
 }
@@ -18,6 +19,7 @@ export function FloorPlanPanel({
   statusFilter,
   viewMode,
   rules,
+  onChangeStatus,
   onChangeView,
   onOpenTable,
 }: FloorPlanPanelProps) {
@@ -29,23 +31,38 @@ export function FloorPlanPanel({
       title="Схема зала"
       subtitle="Три базовых состояния в реальном времени по видеоаналитике"
       right={
-        <div className="segmented" aria-label="Вид столов">
-          <button
-            type="button"
-            aria-label="Схема"
-            aria-pressed={!isList}
-            onClick={() => onChangeView("map")}
+        <div className="panel-head-controls">
+          <select
+            className="control"
+            aria-label="Состояние столов"
+            value={statusFilter}
+            onChange={(e) => onChangeStatus(e.target.value as PhysicalTableState | "")}
           >
-            <Icon name="grid" />
-          </button>
-          <button
-            type="button"
-            aria-label="Список"
-            aria-pressed={isList}
-            onClick={() => onChangeView("list")}
-          >
-            <Icon name="list" />
-          </button>
+            <option value="">Все состояния</option>
+            <option value="occupied">Занят</option>
+            <option value="dirty">Нужна уборка</option>
+            <option value="ready">Готов к посадке</option>
+          </select>
+          <div className="segmented" aria-label="Вид столов">
+            <button
+              type="button"
+              className="icon-btn-seg"
+              aria-label="Схема"
+              aria-pressed={!isList}
+              onClick={() => onChangeView("map")}
+            >
+              <Icon name="grid" />
+            </button>
+            <button
+              type="button"
+              className="icon-btn-seg"
+              aria-label="Список"
+              aria-pressed={isList}
+              onClick={() => onChangeView("list")}
+            >
+              <Icon name="list" />
+            </button>
+          </div>
         </div>
       }
       note="Нажмите на стол, чтобы увидеть историю посадки, обнаружение посуды и этапы обслуживания."
@@ -66,7 +83,11 @@ export function FloorPlanPanel({
             <tbody>
               {filtered.length ? (
                 filtered.map((t) => (
-                  <tr key={`${t.venue}-${t.id}`}>
+                  <tr
+                    key={`${t.venue}-${t.id}`}
+                    className="is-clickable"
+                    onClick={() => onOpenTable(t)}
+                  >
                     <td>
                       <strong>{t.code}</strong>
                     </td>
@@ -80,7 +101,10 @@ export function FloorPlanPanel({
                       <button
                         type="button"
                         className="text-link"
-                        onClick={() => onOpenTable(t)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenTable(t);
+                        }}
                       >
                         Открыть
                       </button>

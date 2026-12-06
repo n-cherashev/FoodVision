@@ -14,6 +14,7 @@ export type IconName =
   | "settings"
   | "location"
   | "chevron"
+  | "back"
   | "down"
   | "close"
   | "download"
@@ -53,6 +54,7 @@ const ICON_PATHS: Record<IconName, string> = {
     "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8M9 3l1-2h4l1 2 3 2h3l2 4-2 2v3l2 2-2 4h-3l-3 2-1 2h-4l-1-2-3-2H3l-2-4 2-2v-3L1 9l2-4h3z",
   location: "M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0M15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0",
   chevron: "m9 5 7 7-7 7",
+  back: "m15 19-7-7 7-7",
   down: "m6 9 6 6 6-6",
   close: "m6 6 12 12M6 18 18 6",
   download: "M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5",

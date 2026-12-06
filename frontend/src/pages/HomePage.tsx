@@ -1,7 +1,6 @@
 import { Link } from "react-router-dom";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
-import { getEventReviewStatus } from "@/entities/event/model";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { formatDurationRu } from "@/shared/lib/format";
@@ -21,6 +20,7 @@ export function HomePage() {
     rules,
     backendConnected,
     cameras,
+    staffPosts,
     hourlyOccupancyByVenue,
     summaryByVenue,
     openEventModal,
@@ -47,15 +47,17 @@ export function HomePage() {
   const avgApproachLabel = formatDurationRu(avgApproachSeconds);
   const runningCameras = cameras.filter((c) => c.status === "running").length;
 
-  const attentionEvents = allEvents
-    .filter((e) => !["closed", "false"].includes(getEventReviewStatus(e.id, reviews)))
-    .slice(0, 4);
+  const attentionEvents = allEvents.slice(0, 4);
 
-  const serviceIssuesCount = allEvents.filter(
-    (e) =>
-      e.module === "service" &&
-      !["closed", "false"].includes(getEventReviewStatus(e.id, reviews))
-  ).length;
+  const serviceIssuesCount = allEvents.filter((e) => e.module === "service").length;
+  const staffOnlyPosts = staffPosts.filter((p) => p.zoneType === "staff_post");
+  const activeStaffPostsCount = staffOnlyPosts.filter((p) => p.presentNow).length;
+  const avgStaffPresencePct = staffOnlyPosts.length
+    ? Math.round(
+        staffOnlyPosts.reduce((s, p) => s + p.presencePct, 0) / staffOnlyPosts.length
+      )
+    : 0;
+  const staffPhoneIncidents = staffOnlyPosts.reduce((s, p) => s + p.phoneIncidents, 0);
 
   const hourlyPoints = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant);
   const hasHourlyData = hourlyPoints.some((p) => p.hasData);
@@ -100,6 +102,7 @@ export function HomePage() {
       <PageHead
         title="Текущий мониторинг"
         subtitle="Выберите направление, чтобы перейти к камерам и подробной аналитике."
+        hideEyebrow
         extra={
           <span className="snapshot">
             <Icon name="clock" />
@@ -184,6 +187,43 @@ export function HomePage() {
             <Icon name="chart" />
           </div>
         </Link>
+
+        <Link className="module-card" to={url("staff")}>
+          <div className="module-top">
+            <span className="module-icon">
+              <Icon name="staff" />
+            </span>
+            <span className="module-name">Работа персонала</span>
+          </div>
+          <div className="big-value">
+            {staffOnlyPosts.length > 0 ? activeStaffPostsCount : "—"}
+            <span>
+              {staffOnlyPosts.length > 0
+                ? `из ${staffOnlyPosts.length} постов`
+                : "посты не размечены"}
+            </span>
+          </div>
+          <p className="module-description">Присутствие и рабочие действия</p>
+          <div className="card-mini">
+            <Badge
+              color={
+                staffPhoneIncidents > 0
+                  ? "amber"
+                  : staffOnlyPosts.length > 0
+                    ? "green"
+                    : ""
+              }
+            >
+              {staffOnlyPosts.length > 0
+                ? `Присутствие: ${avgStaffPresencePct}%`
+                : "Обезличенный учёт"}
+            </Badge>
+          </div>
+          <div className="module-footer">
+            Проверить смену
+            <Icon name="staff" />
+          </div>
+        </Link>
       </div>
 
       <div className="home-grid">
@@ -198,7 +238,6 @@ export function HomePage() {
         >
           <EventList
             events={attentionEvents}
-            reviews={reviews}
             onSelectEvent={(ev) => openEventModal(ev.id)}
           />
         </Panel>
@@ -206,11 +245,6 @@ export function HomePage() {
         <Panel
           title="Гости в течение дня"
           subtitle="Пиковое количество гостей по часам из БД"
-          right={
-            <Link className="text-link" to={url("forecast")}>
-              План смены
-            </Link>
-          }
           note={
             hasHourlyData
               ? "Показаны фактические наблюдения видеоаналитики за выбранный период."
@@ -218,14 +252,11 @@ export function HomePage() {
           }
         >
           <div className="panel-body">
-            <div className="spread">
+            <div className="spread" style={{ marginBottom: 14 }}>
               <div className="occupancy-number">
                 {guests} <span>в зале по видео</span>
               </div>
               <Badge>{runningCameras > 0 ? "Live с backend" : "Ожидание запуска"}</Badge>
-            </div>
-            <div className="progress">
-              <span style={{ width: `${Math.min(100, occPct)}%` }} />
             </div>
             <HourlyChart points={hourlyPoints} />
             <div className="insight-line">
@@ -235,6 +266,12 @@ export function HomePage() {
                   ? `Зафиксированный пик за период — ${peakPoint.maxGuests} гостей в ${peakPoint.label}.`
                   : "После запуска наблюдения здесь отобразится фактический пиковый час."}
               </span>
+            </div>
+            <div style={{ marginTop: 14 }}>
+              <Link className="btn" to={url("forecast")}>
+                <Icon name="calendar" />
+                <span>План смены</span>
+              </Link>
             </div>
           </div>
         </Panel>

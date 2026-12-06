@@ -1,16 +1,29 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 interface ForecastFormProps {
   planDate: string;
   norm: number;
   min: number;
   onApply: (next: { planDate: string; norm: number; min: number }) => void;
+  onReset: () => void;
 }
 
-export function ForecastForm({ planDate, norm, min, onApply }: ForecastFormProps) {
+export function ForecastForm({
+  planDate,
+  norm,
+  min,
+  onApply,
+  onReset,
+}: ForecastFormProps) {
   const [dateVal, setDateVal] = useState(planDate);
   const [normVal, setNormVal] = useState(norm);
   const [minVal, setMinVal] = useState(min);
+
+  useEffect(() => {
+    setDateVal(planDate);
+    setNormVal(norm);
+    setMinVal(min);
+  }, [min, norm, planDate]);
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -61,9 +74,14 @@ export function ForecastForm({ planDate, norm, min, onApply }: ForecastFormProps
           />
         </label>
       </div>
-      <button className="btn primary" type="submit">
-        Пересчитать
-      </button>
+      <div className="row" style={{ gap: 8 }}>
+        <button className="btn primary" type="submit">
+          Пересчитать
+        </button>
+        <button className="btn ghost" type="button" onClick={onReset}>
+          Сбросить
+        </button>
+      </div>
     </form>
   );
 }

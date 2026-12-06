@@ -66,7 +66,7 @@ export function Sidebar({
             </Link>
           ))}
           <Link className={navLinkClass("staff")} to={url("staff")} onClick={onClose}>
-            <Icon name="shield" />
+            <Icon name="staff" />
             Работа персонала
           </Link>
         </nav>
