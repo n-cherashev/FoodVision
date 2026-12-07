@@ -4,7 +4,7 @@ import type { XlsxSheet } from "@/shared/lib/xlsx";
 export type ModuleId = "tables" | "service" | "occupancy";
 export type VenueId = "pat" | "pok";
 export type VenueScope = VenueId | "all";
-export type PeriodPreset = "today" | "yesterday" | "week" | "custom";
+export type PeriodPreset = "today" | "tomorrow" | "yesterday" | "week" | "custom";
 export type VideoMode = "source" | "processed";
 
 /** Three physical states used across floor plans, cards, and table summaries. */
@@ -161,6 +161,7 @@ export interface VideoScenario {
     avgApproachMinutes: number;
     avgCleaningMinutes: number;
     events: VideoScenarioEvent[];
+    staffPosts?: StaffPostSummary[];
   };
 }
 

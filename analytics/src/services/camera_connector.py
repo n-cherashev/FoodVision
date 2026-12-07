@@ -64,7 +64,7 @@ DEFAULT_MOCK_CAMERAS: tuple[MockCameraSpec, ...] = (
         code="CAM 01",
         name="Основной зал",
         venue_name="На Патриарших",
-        video_filename="waiter_table_lifecycle_1080p.mp4",
+        video_filename="sample_video_1.mp4",
     ),
     MockCameraSpec(
         venue_id="pok",

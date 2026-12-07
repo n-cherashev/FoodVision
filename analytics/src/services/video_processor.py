@@ -32,6 +32,7 @@ from services.post_monitor import PostPresenceEvent, PostPresenceMonitor
 from services.stream_quality import StreamQualityMonitor
 from services.table_state_machine import ServiceTransitionEvent, TableServiceStateMachine
 from services.waiter_tracker import PersonByteTracker, WaiterApproachFilter
+from utils.cv_text import draw_label_badges
 from utils.device import (
     configure_torch_threads,
     resolve_device,
@@ -56,6 +57,16 @@ _STATE_COLORS: dict[str, sv.Color] = {
     "dining": sv.Color(56, 189, 248),         # #38BDF8
     "needs_cleaning": sv.Color(249, 115, 22), # #F97316
     "cleaning": sv.Color(168, 85, 247),       # #A855F7
+}
+
+_STATE_LABELS_RU: dict[str, str] = {
+    "available": "Свободен",
+    "waiting_service": "Ждёт официанта",
+    "alert_overdue": "Просрочка SLA",
+    "serviced": "Обслужен",
+    "dining": "Гости за столом",
+    "needs_cleaning": "Нужна уборка",
+    "cleaning": "Уборка",
 }
 
 
@@ -214,6 +225,7 @@ class VideoProcessor:
         self._pose_steps_since_dish: int = 0
         self._last_dishes_by_table: dict[str, bool] = {}
         self._last_belongings_by_table: dict[str, bool] = {}
+        self._last_post_boxes: list[np.ndarray] = []
         self._frame_counter: int = 0
         self._cached_inference: tuple | None = None
 
@@ -263,6 +275,7 @@ class VideoProcessor:
                 "counting_zone": _make_zone(config["counting_polygon"]),
                 "service_polygon": service_poly,
                 "centroid": centroid,
+                "draw_polygon": np.array(annotator_poly, dtype=np.int32) if annotator_poly and len(annotator_poly) >= 3 else None,
                 "annotator": (
                     sv.PolygonZoneAnnotator(
                         zone=_make_zone(annotator_poly),
@@ -326,6 +339,7 @@ class VideoProcessor:
         self._pose_steps_since_dish = 0
         self._last_dishes_by_table = {config["name"]: False for config in zones_config}
         self._last_belongings_by_table = {config["name"]: False for config in zones_config}
+        self._last_post_boxes = []
         self._last_synced_counts = {}
         self._last_synced_states = {}
         self._last_synced_belongings = {}
@@ -354,6 +368,7 @@ class VideoProcessor:
         self._pose_steps_since_dish = 0
         self._last_dishes_by_table = {zone["name"]: False for zone in self.zones}
         self._last_belongings_by_table = {zone["name"]: False for zone in self.zones}
+        self._last_post_boxes = []
         self._last_synced_counts = {}
         self._last_synced_states = {}
         self._last_synced_belongings = {}
@@ -552,11 +567,16 @@ class VideoProcessor:
                 z["name"]: (raw_counts.get(z["name"], 0) > 0 or staff_counts.get(z["name"], 0) > 0)
                 for z in self.table_zones
             }
+            has_posts = bool(self.staff_post_zones or self.rest_zones)
 
-            def _detect_dishes_and_belongings() -> tuple[dict[str, bool], dict[str, bool]]:
+            def _detect_dishes_and_belongings() -> tuple[dict[str, bool], dict[str, bool], list[np.ndarray]]:
                 if isinstance(self.dish_detector, DishDetector):
                     all_classes = list(DISH_COCO_CLASS_IDS + BELONGINGS_COCO_CLASS_IDS)
+                    if has_posts:
+                        all_classes = [0] + all_classes
                     min_conf = min(self.dish_detector.conf, self.belongings_detector.conf)
+                    if has_posts:
+                        min_conf = min(min_conf, 0.25)
                     boxes, cls_ids, confs = self.dish_detector.predict_objects(
                         frame, all_classes, min_conf
                     )
@@ -577,18 +597,24 @@ class VideoProcessor:
                         people_present_by_table=people_present,
                         video_time=video_time,
                     )
-                    return dishes, belongings
+                    post_boxes = [
+                        boxes[idx]
+                        for idx in range(len(boxes))
+                        if int(cls_ids[idx]) == 0 and float(confs[idx]) >= 0.25
+                    ]
+                    return dishes, belongings, post_boxes
                 dishes = self.dish_detector.detect_dishes_by_table(frame, self.table_zones)
                 belongings = {z["name"]: False for z in self.table_zones}
-                return dishes, belongings
+                return dishes, belongings, []
 
             if self._detect_lock is not None:
                 with self._detect_lock:
-                    dishes, belongings = _detect_dishes_and_belongings()
+                    dishes, belongings, post_boxes = _detect_dishes_and_belongings()
             else:
-                dishes, belongings = _detect_dishes_and_belongings()
+                dishes, belongings, post_boxes = _detect_dishes_and_belongings()
             self._last_dishes_by_table = dishes
             self._last_belongings_by_table = belongings
+            self._last_post_boxes = post_boxes
             self._last_dish_check_time = video_time
             self._pose_steps_since_dish = 0
         else:
@@ -707,6 +733,7 @@ class VideoProcessor:
 
         # Privacy blur on all detected people; distinct visual markers for guests vs staff.
         annotated_frame = self.blur_annotator.annotate(scene=frame, detections=detections)
+        label_badges: list[dict] = []
         if len(seated_detections) > 0:
             annotated_frame = self.corner_annotator.annotate(
                 scene=annotated_frame, detections=seated_detections
@@ -724,13 +751,20 @@ class VideoProcessor:
                 )
             if staff_indices:
                 staff_dets = standing_detections[np.array(staff_indices)]
-                labels = [f"STAFF · {staff_assignments[idx]}" for idx in staff_indices]
                 annotated_frame = self.staff_box_annotator.annotate(
                     scene=annotated_frame, detections=staff_dets
                 )
-                annotated_frame = self.staff_label_annotator.annotate(
-                    scene=annotated_frame, detections=staff_dets, labels=labels
-                )
+                for idx in staff_indices:
+                    bx = standing_detections.xyxy[idx]
+                    label_badges.append({
+                        "text": f"Персонал · {staff_assignments[idx]}",
+                        "x": int(bx[0]),
+                        "y": int(bx[1]) - 4,
+                        "bg_bgr": (0, 173, 233),
+                        "fg_bgr": (30, 31, 36),
+                        "size": 14,
+                        "anchor": "bl",
+                    })
 
         stats: dict = {
             "table_counts": {},
@@ -792,15 +826,34 @@ class VideoProcessor:
 
             if zone["annotator"] is not None:
                 color = _STATE_COLORS.get(snapshot.service_state, sv.Color.WHITE)
-                zone["annotator"].color = color
-                label = (
-                    f"{name}: {count}/{maximum} | "
-                    f"{snapshot.service_state.upper()} (v:{snapshot.staff_visits_count})"
+                color_bgr = (int(color.b), int(color.g), int(color.r))
+                poly_pts = zone.get("draw_polygon")
+                if poly_pts is not None:
+                    cv2.polylines(annotated_frame, [poly_pts], True, color_bgr, 2, cv2.LINE_AA)
+                else:
+                    zone["annotator"].color = color
+                    annotated_frame = zone["annotator"].annotate(scene=annotated_frame)
+                state_ru = _STATE_LABELS_RU.get(snapshot.service_state, "Свободен")
+                visits_suffix = (
+                    f" · подх.: {snapshot.staff_visits_count}"
+                    if snapshot.staff_visits_count > 0
+                    else ""
                 )
-                annotated_frame = zone["annotator"].annotate(
-                    scene=annotated_frame,
-                    label=label,
+                label = f"{name}: {count}/{maximum} · {state_ru}{visits_suffix}"
+                anchor_pt = (
+                    (int(poly_pts[:, 0].min()), int(poly_pts[:, 1].min()) - 4)
+                    if poly_pts is not None
+                    else (int(zone["centroid"][0]), int(zone["centroid"][1]))
                 )
+                label_badges.append({
+                    "text": label,
+                    "x": anchor_pt[0],
+                    "y": anchor_pt[1],
+                    "bg_bgr": color_bgr,
+                    "fg_bgr": (255, 255, 255) if snapshot.service_state != "waiting_service" else (30, 31, 36),
+                    "size": 14,
+                    "anchor": "bl",
+                })
 
             count_changed = self._last_synced_counts.get(name) != count
             state_changed = self._last_synced_states.get(name) != snapshot.service_state
@@ -858,17 +911,31 @@ class VideoProcessor:
             sh_count = self.count_stabilizers[zname].update(raw_sh, video_time)
             stats["standing_hall_counts"][zname] = sh_count
             if zone["annotator"] is not None:
-                zone["annotator"].color = sv.Color(6, 182, 212)
-                annotated_frame = zone["annotator"].annotate(
-                    scene=annotated_frame,
-                    label=f"{zname}: {sh_count} гостей",
-                )
+                color_bgr = (212, 182, 6)
+                poly_pts = zone.get("draw_polygon")
+                if poly_pts is not None:
+                    cv2.polylines(annotated_frame, [poly_pts], True, color_bgr, 2, cv2.LINE_AA)
+                    ax, ay = int(poly_pts[:, 0].min()), int(poly_pts[:, 1].min()) - 4
+                else:
+                    ax, ay = int(zone["centroid"][0]), int(zone["centroid"][1])
+                label_badges.append({
+                    "text": f"Зал ({zname}): {sh_count} чел.",
+                    "x": ax,
+                    "y": ay,
+                    "bg_bgr": color_bgr,
+                    "fg_bgr": (255, 255, 255),
+                    "size": 14,
+                    "anchor": "bl",
+                })
 
         if self.staff_post_zones or self.rest_zones:
             for zname, (p_dt, p_fired) in phone_results.items():
                 self.post_monitor.record_phone_metrics(zname, p_dt, p_fired)
             post_summaries, post_events = self.post_monitor.update(
-                self.zones, detections, video_time
+                self.zones,
+                detections,
+                video_time,
+                extra_boxes=self._last_post_boxes,
             )
             all_post_events = list(post_events) + list(phone_events)
             clipped_post_events = []
@@ -891,13 +958,31 @@ class VideoProcessor:
                     continue
                 pinfo = summary_by_name.get(zone["name"], {})
                 present = bool(pinfo.get("presentNow", False))
+                occ_cnt = int(pinfo.get("occupiedCount", 0))
+                poly_pts = zone.get("draw_polygon")
                 if zone["zone_type"] == "staff_post":
-                    zone["annotator"].color = sv.Color(168, 85, 247) if present else sv.Color(239, 68, 68)
-                    lbl = f"{zone['name']} ({zone.get('role') or 'Пост'}): {'OK' if present else 'ПУСТО'}"
+                    color_bgr = (247, 85, 168) if present else (68, 68, 239)
+                    lbl = (
+                        f"{zone['name']} ({zone.get('role') or 'Пост'}): "
+                        f"{f'На посту ({occ_cnt})' if present else 'Пусто'}"
+                    )
                 else:
-                    zone["annotator"].color = sv.Color(249, 115, 22)
-                    lbl = f"{zone['name']} (Отдых): {pinfo.get('occupiedCount', 0)}"
-                annotated_frame = zone["annotator"].annotate(scene=annotated_frame, label=lbl)
+                    color_bgr = (22, 115, 249)
+                    lbl = f"{zone['name']} (Отдых): {occ_cnt}"
+                if poly_pts is not None:
+                    cv2.polylines(annotated_frame, [poly_pts], True, color_bgr, 2, cv2.LINE_AA)
+                    ax, ay = int(poly_pts[:, 0].min()), int(poly_pts[:, 1].min()) - 4
+                else:
+                    ax, ay = int(zone["centroid"][0]), int(zone["centroid"][1])
+                label_badges.append({
+                    "text": lbl,
+                    "x": ax,
+                    "y": ay,
+                    "bg_bgr": color_bgr,
+                    "fg_bgr": (255, 255, 255),
+                    "size": 14,
+                    "anchor": "bl",
+                })
 
             if should_sync_all or clipped_post_events:
                 sync_staff_post_stats(
@@ -934,6 +1019,7 @@ class VideoProcessor:
                 standing_guests=int(stats["standing_guests"]),
                 total_guests=int(stats["total_guests"]),
             )
+        annotated_frame = draw_label_badges(annotated_frame, label_badges)
         self.clip_recorder.push_frame(annotated_frame, video_time)
         if quality_alert_event is not None:
             sync_table_state(

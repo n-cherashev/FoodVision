@@ -48,8 +48,13 @@ export function StaffPage() {
   const activeVenueId: VenueId = activeCamera?.venueId ?? venueId;
   const scenario = scenariosByVenue[activeVenueId];
   const currentTime = videoTimes[activeVenueId];
+  const evaluation = scenario.evaluateAt(currentTime, rules);
 
-  const venueStaffPosts = staffPosts.filter((p) => p.venue === activeVenueId);
+  const staticVenueStaffPosts = staffPosts.filter((p) => p.venue === activeVenueId);
+  const venueStaffPosts =
+    scenario.cameraStatus !== "running" && evaluation.staffPosts && evaluation.staffPosts.length > 0
+      ? evaluation.staffPosts
+      : staticVenueStaffPosts;
   const staffOnlyPosts = venueStaffPosts.filter((p) => p.zoneType === "staff_post");
   const restZones = venueStaffPosts.filter((p) => p.zoneType === "rest_zone");
   const avgPresencePct = staffOnlyPosts.length

@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Response, UploadFile
+from fastapi import Body, FastAPI, File, HTTPException, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -17,6 +17,7 @@ from counting.load_regions import load_zones
 from database.connection import init_database
 from database.repository import load_active_zones, save_active_zones, sync_tables
 from services.camera_connector import MockCameraSpec, camera_manager
+from services.excel_report import build_excel_report_bytes
 from video_processing import (
     get_frame_at,
     get_latest_raw_frame,
@@ -436,6 +437,17 @@ def get_event_clip(filename: str):
     if not clip_path.exists():
         raise HTTPException(status_code=404, detail=f"Clip '{clean_name}' not found")
     return FileResponse(clip_path, media_type="video/mp4", filename=clean_name)
+
+
+@app.post("/api/reports/excel")
+def generate_excel_report(payload: dict = Body(...)):
+    """Generate a template-styled .xlsx workbook with native Excel charts."""
+    xlsx_bytes = build_excel_report_bytes(payload)
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="restovision-report.xlsx"'},
+    )
 
 
 @app.get("/api/status")

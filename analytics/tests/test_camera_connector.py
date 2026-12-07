@@ -37,7 +37,7 @@ class AsyncMockCameraConnectorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(cameras), 2)
         by_venue = {c["venueId"]: c for c in cameras}
-        self.assertEqual(by_venue["pat"]["videoFilename"], "waiter_table_lifecycle_1080p.mp4")
+        self.assertEqual(by_venue["pat"]["videoFilename"], "sample_video_1.mp4")
         self.assertEqual(by_venue["pok"]["videoFilename"], "cctv_restaurant_demo.mp4")
         self.assertTrue(by_venue["pat"]["videoAvailable"])
         self.assertTrue(by_venue["pok"]["videoAvailable"])

@@ -271,7 +271,7 @@ class TableServiceStateMachine:
                             table_id=self.table_id,
                             event_type="ServiceStarted",
                             video_time=video_time,
-                            description="Гости уже за столом с едой со старта видео (DINING)",
+                            description="Гости уже за столом с едой со старта видео",
                         )
                     )
                 elif boot_seated and not boot_dishes:

@@ -72,7 +72,7 @@ export function resolveVenueScope(params: URLSearchParams): VenueScope {
 
 export function resolvePeriod(params: URLSearchParams): PeriodPreset {
   const raw = params.get("period");
-  if (raw === "today" || raw === "yesterday" || raw === "week" || raw === "custom") {
+  if (raw === "today" || raw === "tomorrow" || raw === "yesterday" || raw === "week" || raw === "custom") {
     return raw;
   }
   return "today";
@@ -85,41 +85,49 @@ function toIsoDate(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-function formatLongRuDate(d: Date): string {
-  return d.toLocaleDateString("ru-RU", {
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+export function getPeriodDateRange(params: URLSearchParams): { from: string; to: string } {
+  const period = resolvePeriod(params);
+  const now = new Date();
+  const shiftDays = (base: Date, days: number) => {
+    const d = new Date(base);
+    d.setDate(d.getDate() + days);
+    return d;
+  };
+  if (period === "tomorrow") {
+    const end = shiftDays(now, 1);
+    const start = shiftDays(end, -6);
+    return { from: toIsoDate(start), to: toIsoDate(end) };
+  }
+  if (period === "yesterday") {
+    const end = shiftDays(now, -1);
+    const start = shiftDays(end, -6);
+    return { from: toIsoDate(start), to: toIsoDate(end) };
+  }
+  if (period === "custom") {
+    const toRaw = params.get("to") || toIsoDate(now);
+    const fromRaw = params.get("from");
+    if (fromRaw) {
+      return fromRaw <= toRaw ? { from: fromRaw, to: toRaw } : { from: toRaw, to: fromRaw };
+    }
+    const end = new Date(`${toRaw}T12:00:00`);
+    const start = shiftDays(end, -6);
+    return { from: toIsoDate(start), to: toIsoDate(end) };
+  }
+  const start = shiftDays(now, -6);
+  return { from: toIsoDate(start), to: toIsoDate(now) };
 }
 
 export function getPeriodLabel(params: URLSearchParams): string {
   const period = resolvePeriod(params);
-  const now = new Date();
-  if (period === "yesterday") {
-    const d = new Date(now);
-    d.setDate(d.getDate() - 1);
-    return formatLongRuDate(d);
-  }
-  if (period === "week") {
-    const start = new Date(now);
-    start.setDate(start.getDate() - 6);
-    return `${formatShortDate(toIsoDate(start))} — ${formatShortDate(toIsoDate(now))}`;
-  }
-  if (period === "custom") {
-    return `${formatShortDate(params.get("from"))} — ${formatShortDate(params.get("to"))}`;
-  }
-  return formatLongRuDate(now);
+  const { from, to } = getPeriodDateRange(params);
+  const span = `${formatShortDate(from)} — ${formatShortDate(to)}`;
+  if (period === "today") return `Неделя по сегодня · ${span}`;
+  if (period === "tomorrow") return `Неделя по завтра · ${span}`;
+  if (period === "yesterday") return `Неделя по вчера · ${span}`;
+  if (period === "week") return `7 дней · ${span}`;
+  return span;
 }
 
 export function getDataDate(params: URLSearchParams): string {
-  const period = resolvePeriod(params);
-  const now = new Date();
-  if (period === "yesterday") {
-    const d = new Date(now);
-    d.setDate(d.getDate() - 1);
-    return toIsoDate(d);
-  }
-  if (period === "custom") return params.get("to") || toIsoDate(now);
-  return toIsoDate(now);
+  return getPeriodDateRange(params).to;
 }

@@ -232,7 +232,7 @@ public sealed class PlatformStateStore(IServiceScopeFactory scopeFactory, ILogge
                 );
 
                 INSERT INTO tables.cameras (id, venue_id, camera_id, code, name, venue_name, source_type, stream_url, video_filename, is_active)
-                SELECT 'pat:hall-01', 'pat', 'hall-01', 'CAM 01', 'Основной зал', 'На Патриарших', 'mp4', '', 'waiter_table_lifecycle_1080p.mp4', true
+                SELECT 'pat:hall-01', 'pat', 'hall-01', 'CAM 01', 'Основной зал', 'На Патриарших', 'mp4', '', 'sample_video_1.mp4', true
                 WHERE NOT EXISTS (SELECT 1 FROM tables.cameras);
 
                 INSERT INTO tables.cameras (id, venue_id, camera_id, code, name, venue_name, source_type, stream_url, video_filename, is_active)

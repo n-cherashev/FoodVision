@@ -116,6 +116,7 @@ export function CameraVideoPanel({
             src={scenario.sourceUrl}
             poster={scenario.posterUrl}
             controls
+            loop
             playsInline
             preload="metadata"
             aria-label={`${scenario.title} — оригинал`}
@@ -138,6 +139,7 @@ export function CameraVideoPanel({
             src={scenario.processedUrl}
             poster={scenario.posterUrl}
             controls
+            loop
             playsInline
             preload="metadata"
             aria-label={`${scenario.title} — AI-разметка`}

@@ -108,6 +108,8 @@ class PostPresenceMonitor:
         zones: list[dict],
         detections: sv.Detections,
         video_time: float,
+        *,
+        extra_boxes: list[np.ndarray] | None = None,
     ) -> tuple[list[dict], list[PostPresenceEvent]]:
         """Update presence/absence & break timers and return (post_summaries, events)."""
         if not self._posts:
@@ -121,15 +123,43 @@ class PostPresenceMonitor:
         counts: dict[str, int] = {name: 0 for name in self._posts}
         zone_map = {z["name"]: z for z in zones if z["name"] in self._posts}
 
-        for i in range(len(detections)):
-            b = detections.xyxy[i]
-            pt = (
-                (float(b[0]) + float(b[2])) / 2.0,
-                float(b[1]) + 0.75 * float(b[3] - b[1]),
-            )
+        candidate_boxes: list[np.ndarray] = [
+            detections.xyxy[i] for i in range(len(detections))
+        ]
+        if extra_boxes:
+            for eb in extra_boxes:
+                eb_arr = np.asarray(eb, dtype=np.float32)
+                ecx = (float(eb_arr[0]) + float(eb_arr[2])) / 2.0
+                ecy = (float(eb_arr[1]) + float(eb_arr[3])) / 2.0
+                dup = False
+                for pb in candidate_boxes:
+                    x1 = max(float(eb_arr[0]), float(pb[0]))
+                    y1 = max(float(eb_arr[1]), float(pb[1]))
+                    x2 = min(float(eb_arr[2]), float(pb[2]))
+                    y2 = min(float(eb_arr[3]), float(pb[3]))
+                    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+                    area_e = max(1.0, float(eb_arr[2] - eb_arr[0]) * float(eb_arr[3] - eb_arr[1]))
+                    area_p = max(1.0, float(pb[2] - pb[0]) * float(pb[3] - pb[1]))
+                    iou = inter / max(1.0, area_e + area_p - inter)
+                    pcx = (float(pb[0]) + float(pb[2])) / 2.0
+                    pcy = (float(pb[1]) + float(pb[3])) / 2.0
+                    if iou >= 0.30 or np.hypot(ecx - pcx, ecy - pcy) <= 28.0:
+                        dup = True
+                        break
+                if not dup:
+                    candidate_boxes.append(eb_arr)
+
+        for b in candidate_boxes:
+            cx = (float(b[0]) + float(b[2])) / 2.0
+            # Check both torso center (for staff occluded behind counters) and lower body anchor.
+            pt_mid = (cx, (float(b[1]) + float(b[3])) / 2.0)
+            pt_low = (cx, float(b[1]) + 0.75 * float(b[3] - b[1]))
             for name, z in zone_map.items():
                 poly = z["counting_zone"].polygon
-                if cv2.pointPolygonTest(poly, pt, True) >= 0:
+                if (
+                    cv2.pointPolygonTest(poly, pt_mid, True) >= 0
+                    or cv2.pointPolygonTest(poly, pt_low, True) >= 0
+                ):
                     counts[name] += 1
 
         events: list[PostPresenceEvent] = []

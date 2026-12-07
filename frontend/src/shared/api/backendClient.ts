@@ -426,21 +426,101 @@ function computeStaticForecast(
 ): ShiftForecastResponse {
   const norm = Math.max(1, params.norm);
   const min = Math.max(1, params.min);
-  const peak = base.peakGuests;
-  const waiters = peak > 0 ? Math.max(min, Math.ceil(peak / norm)) : min;
+  const ruDays = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+  const parsedDate = new Date(`${params.date}T12:00:00`);
+  const dayOfWeek = Number.isNaN(parsedDate.getTime()) ? base.dayOfWeek : ruDays[parsedDate.getDay()];
+
+  const activePeaks = base.hours.filter((h) => h.hasData).map((h) => h.expectedPeakGuests);
+  const maxPeak = Math.max(base.peakGuests, ...activePeaks, 0);
+
+  const hours = base.hours.map((h) => {
+    if (!h.hasData) {
+      return {
+        ...h,
+        waiters: min,
+        hostess: 0,
+        bartenders: 1,
+        totalStaff: min + 1,
+      };
+    }
+    const waiters = h.expectedPeakGuests > 0 ? Math.max(min, Math.ceil(h.expectedPeakGuests / norm)) : min;
+    const hostess = h.expectedPeakGuests >= norm ? 1 : 0;
+    const bartenders = h.expectedPeakGuests >= norm * 2 ? 2 : 1;
+    let loadZone: "peak" | "normal" | "low" | "no_data" = "normal";
+    if (h.expectedOccupancyPct >= 70 || (maxPeak > 0 && h.expectedPeakGuests >= Math.ceil(maxPeak * 0.8))) {
+      loadZone = "peak";
+    } else if (h.expectedOccupancyPct <= 25 || h.expectedPeakGuests <= Math.max(2, Math.floor(norm / 2))) {
+      loadZone = "low";
+    }
+    return {
+      ...h,
+      loadZone,
+      waiters,
+      hostess,
+      bartenders,
+      totalStaff: waiters + hostess + bartenders,
+    };
+  });
+
+  const buildHalf = (title: string, range: string, slice: typeof hours) => {
+    const active = slice.filter((x) => x.hasData);
+    const peakG = active.length > 0 ? Math.max(...active.map((x) => x.expectedPeakGuests)) : 0;
+    const avgG = active.length > 0 ? Math.round((active.reduce((s, x) => s + x.expectedAvgGuests, 0) / active.length) * 10) / 10 : 0;
+    const w = active.length > 0 ? Math.max(...active.map((x) => x.waiters)) : min;
+    const ho = active.length > 0 ? Math.max(...active.map((x) => x.hostess)) : 0;
+    const ba = active.length > 0 ? Math.max(...active.map((x) => x.bartenders)) : 1;
+    return {
+      title,
+      range,
+      peakGuests: peakG,
+      avgGuests: avgG,
+      waiters: w,
+      hostess: ho,
+      bartenders: ba,
+      totalStaff: w + ho + ba,
+    };
+  };
+
+  const overallWaiters = maxPeak > 0 ? Math.max(min, Math.ceil(maxPeak / norm)) : min;
+  const overallHostess = maxPeak >= norm ? 1 : 0;
+  const overallBartenders = maxPeak >= norm * 2 ? 2 : 1;
+
   return {
     ...base,
     date: params.date,
+    dayOfWeek,
     restaurant: params.restaurant,
     norm,
     minWaiters: min,
-    hours: base.hours.map((h) => ({
-      ...h,
-      recommendedWaiters: h.expectedPeakGuests > 0 ? Math.max(min, Math.ceil(h.expectedPeakGuests / norm)) : min,
-    })),
+    peakGuests: maxPeak,
+    hours,
+    halfShifts: [
+      buildHalf("Дневная полусмена", "10:00–16:00", hours.filter((h) => h.hour < 16)),
+      buildHalf("Вечерняя полусмена", "16:00–23:00", hours.filter((h) => h.hour >= 16)),
+    ],
+    peakIntervals: hours
+      .filter((h) => h.loadZone === "peak")
+      .map((h) => ({
+        hour: h.hour,
+        label: h.label,
+        expectedPeakGuests: h.expectedPeakGuests,
+        occupancyPct: h.expectedOccupancyPct,
+        recommendedWaiters: h.waiters,
+      })),
+    lowLoadIntervals: hours
+      .filter((h) => h.loadZone === "low")
+      .map((h) => ({
+        hour: h.hour,
+        label: h.label,
+        expectedPeakGuests: h.expectedPeakGuests,
+        occupancyPct: h.expectedOccupancyPct,
+        recommendedWaiters: h.waiters,
+      })),
     recommendedRoles: {
-      ...base.recommendedRoles,
-      waiters,
+      waiters: overallWaiters,
+      hostess: overallHostess,
+      bartenders: overallBartenders,
+      total: overallWaiters + overallHostess + overallBartenders,
     },
   };
 }
@@ -495,6 +575,41 @@ export async function deleteCameraRemote(venueId: VenueId, cameraId: string): Pr
     `/api/cameras/${encodeURIComponent(venueId)}/${encodeURIComponent(cameraId)}`,
     { method: "DELETE" }
   );
+}
+
+export interface AssistantChatResponseDto {
+  answer: string;
+  model: string;
+  usedLiveDb: boolean;
+  usedLlm: boolean;
+  toolCalls: Array<{ tool: string; summary: string; rowCount: number }>;
+  suggestedPage?: string | null;
+  suggestedLabel?: string | null;
+}
+
+export async function sendAssistantChat(payload: {
+  question: string;
+  scope: VenueScope;
+  from?: string | null;
+  to?: string | null;
+  periodLabel?: string;
+}): Promise<AssistantChatResponseDto> {
+  return requestJson<AssistantChatResponseDto>("/api/platform/assistant/chat", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function exportExcelReportRemote(payload: Record<string, unknown>): Promise<Blob> {
+  const res = await fetch(apiUrl("/api/platform/reports/excel"), {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.blob();
 }
 
 export async function confirmTableCleaning(
@@ -938,11 +1053,93 @@ export function aggregateHourlyOccupancy(
     });
 }
 
+export function buildLoopedWeekFromTimeline(
+  timeline: StaticTimelinePoint[],
+  totalCapacity: number,
+  endDateIso?: string | null
+): {
+  hourlyOccupancy: HourlyOccupancyPoint[];
+  heatmap: DailyHourlyRow[];
+} {
+  if (timeline.length === 0) {
+    return { hourlyOccupancy: [], heatmap: [] };
+  }
+  const cap = Math.max(1, totalCapacity);
+  const endDate = endDateIso ? new Date(`${endDateIso}T12:00:00`) : new Date();
+  const ruDays = ["Вс", "Пн", "Вт", "Ср", "Чт", "Пт", "Сб"];
+  const byHourAgg = new Map<number, { sumAvg: number; maxGuests: number; cnt: number }>();
+  const heatmap: DailyHourlyRow[] = [];
+
+  for (let offsetDay = 0; offsetDay <= 6; offsetDay++) {
+    const d = new Date(endDate);
+    d.setDate(d.getDate() - offsetDay);
+    const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    const dayLabel = `${ruDays[d.getDay()]} · ${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const daySeed = Math.floor(d.getTime() / 86400000);
+    const hours: HourlyOccupancyPoint[] = [];
+
+    for (let hour = 10; hour <= 22; hour++) {
+      const isPeak = (hour >= 12 && hour <= 14) || (hour >= 18 && hour <= 21);
+      const startIdx = isPeak
+        ? Math.min(timeline.length - 1, Math.floor(timeline.length * 0.35) + ((daySeed + hour) % Math.max(1, Math.floor(timeline.length / 4))))
+        : Math.abs(daySeed * 5 + hour * 3) % timeline.length;
+      const samples = 10;
+      const stride = Math.max(1, Math.floor(timeline.length / samples));
+      let sumG = 0;
+      let maxG = 0;
+      for (let s = 0; s < samples; s++) {
+        const pt = timeline[(startIdx + s * stride) % timeline.length];
+        const g = Math.min(cap, pt.seated_guests) + (pt.standing_guests ?? 0);
+        sumG += g;
+        if (g > maxG) maxG = g;
+      }
+      const avgG = Math.round((sumG / samples) * 10) / 10;
+      const pct = Math.min(100, Math.round((maxG / cap) * 100));
+      hours.push({
+        hour,
+        label: `${String(hour).padStart(2, "0")}:00`,
+        avgGuests: avgG,
+        maxGuests: maxG,
+        occupancyPct: pct,
+        samplesCount: samples,
+        hasData: true,
+      });
+
+      const cur = byHourAgg.get(hour) ?? { sumAvg: 0, maxGuests: 0, cnt: 0 };
+      cur.sumAvg += avgG;
+      cur.maxGuests = Math.max(cur.maxGuests, maxG);
+      cur.cnt += 1;
+      byHourAgg.set(hour, cur);
+    }
+
+    heatmap.push({ date: iso, dayLabel, totalCapacity: cap, hours });
+  }
+
+  const hourlyOccupancy: HourlyOccupancyPoint[] = [];
+  for (let hour = 10; hour <= 22; hour++) {
+    const agg = byHourAgg.get(hour);
+    const avgGuests = agg && agg.cnt > 0 ? Math.round((agg.sumAvg / agg.cnt) * 10) / 10 : 0;
+    const maxGuests = agg ? agg.maxGuests : 0;
+    hourlyOccupancy.push({
+      hour,
+      label: `${String(hour).padStart(2, "0")}:00`,
+      avgGuests,
+      maxGuests,
+      occupancyPct: Math.min(100, Math.round((avgGuests / cap) * 100)),
+      samplesCount: agg ? agg.cnt * 10 : 0,
+      hasData: true,
+    });
+  }
+
+  return { hourlyOccupancy, heatmap };
+}
+
 export function mapOverviewToFrontendState(
   overview: BackendOverviewDto,
   rules: RulesConfig,
   timelines?: Partial<Record<VenueId, StaticTimelinePoint[]>>,
-  staticMode = false
+  staticMode = false,
+  anchorEndDate?: string | null
 ): {
   venues: Venue[];
   cameras: Camera[];
@@ -1001,13 +1198,31 @@ export function mapOverviewToFrontendState(
   const staffPosts: StaffPostSummary[] = [];
 
   for (const v of overview.venues) {
-    hourlyOccupancyByVenue[v.id] = v.hourlyOccupancy ?? [];
-    heatmapByVenue[v.id] = v.dailyHourlyHeatmap ?? [];
-    summaryByVenue[v.id] = v.metricsSummary ?? EMPTY_SUMMARY;
-    sessionsByVenue[v.id] = v.occupancySessions ?? [];
-
+    const tableZonesOnlyAll = v.zones.filter((z) => (z.zoneType ?? "table") === "table");
+    const totalSeatsVenue = Math.max(1, tableZonesOnlyAll.reduce((s, z) => s + z.capacity, 0));
     const isLive = !staticMode && v.camera.status === "running";
     const venueTimeline = !isLive ? (timelines?.[v.id] ?? []) : [];
+
+    if ((staticMode || !(v.hourlyOccupancy && v.hourlyOccupancy.length > 0)) && venueTimeline.length > 0) {
+      const projected = buildLoopedWeekFromTimeline(
+        venueTimeline,
+        totalSeatsVenue,
+        anchorEndDate ?? overview.periodRange?.to
+      );
+      hourlyOccupancyByVenue[v.id] = projected.hourlyOccupancy;
+      heatmapByVenue[v.id] = projected.heatmap;
+    } else {
+      hourlyOccupancyByVenue[v.id] = v.hourlyOccupancy ?? [];
+      heatmapByVenue[v.id] = v.dailyHourlyHeatmap ?? [];
+    }
+    const baseSummary = v.metricsSummary ?? EMPTY_SUMMARY;
+    const hourlyMax = Math.max(0, ...hourlyOccupancyByVenue[v.id].map((h) => h.maxGuests));
+    summaryByVenue[v.id] = {
+      ...baseSummary,
+      peakGuests: Math.max(baseSummary.peakGuests, hourlyMax),
+    };
+    sessionsByVenue[v.id] = v.occupancySessions ?? [];
+
     const pickTimelinePoint = (timeSeconds: number): StaticTimelinePoint | undefined => {
       if (venueTimeline.length === 0) return undefined;
       let chosen = venueTimeline[0];
@@ -1217,11 +1432,15 @@ export function mapOverviewToFrontendState(
         ev.unit === "сек" && (ev.normKey === "approach" || ev.normKey === "clean")
           ? normRaw * 60
           : normRaw;
+      const eventDateLabel =
+        staticMode && anchorEndDate
+          ? new Date(`${anchorEndDate}T12:00:00`).toLocaleDateString("ru-RU")
+          : new Date(rawEvt.timestamp).toLocaleDateString("ru-RU");
       allEvents.push({
         id: ev.id,
         key: ev.normKey,
         time: ev.timeLabel,
-        date: new Date(rawEvt.timestamp).toLocaleDateString("ru-RU"),
+        date: eventDateLabel,
         venue: v.id,
         camera: v.camera.id,
         module: ev.module,
@@ -1275,13 +1494,15 @@ export function mapOverviewToFrontendState(
           : 0;
 
     const staticSourceFile =
-      v.id === "pat" ? "waiter_table_lifecycle_1080p.mp4" : "cctv_restaurant_demo.mp4";
+      v.id === "pat" ? "sample_video_1.mp4" : "cctv_restaurant_demo.mp4";
     const staticProcessedFile =
       v.id === "pat"
-        ? "waiter_table_lifecycle_processed.mp4"
+        ? "sample_video_1_processed.mp4"
         : "cctv_restaurant_demo_processed.mp4";
     const staticSourceUrl = `${import.meta.env.BASE_URL}demo/${staticSourceFile}`;
     const staticProcessedUrl = `${import.meta.env.BASE_URL}demo/${staticProcessedFile}`;
+
+    const venueStaffPosts = staffPosts.filter((p) => p.venue === v.id);
 
     scenariosByVenue[v.id] = {
       id: v.scenarioId,
@@ -1306,7 +1527,7 @@ export function mapOverviewToFrontendState(
       qualityIssues: v.camera.qualityIssues ?? [],
       posterUrl:
         v.id === "pat"
-          ? `${import.meta.env.BASE_URL}demo/waiter_table_lifecycle_poster.jpg`
+          ? `${import.meta.env.BASE_URL}demo/sample_video_1_poster.jpg`
           : `${import.meta.env.BASE_URL}demo/cctv_restaurant_demo_poster.jpg`,
       totalSeats,
       evaluateAt: (timeSeconds) => {
@@ -1317,6 +1538,24 @@ export function mapOverviewToFrontendState(
             const evalEvents = scenarioEvents.filter(
               (ev) => ev.timeSeconds <= timeSeconds + 0.05
             );
+            const snapPosts = snap.staff_posts ?? [];
+            const evalStaffPosts: StaffPostSummary[] =
+              snapPosts.length > 0
+                ? snapPosts.map((sp) => ({
+                    venue: v.id,
+                    sessionId: v.camera.sessionId,
+                    zoneName: sp.zoneName,
+                    zoneType: sp.zoneType === "rest_zone" ? "rest_zone" : "staff_post",
+                    role: sp.role,
+                    presentNow: sp.presentNow,
+                    presencePct: sp.presencePct,
+                    presentSeconds: sp.presentSeconds,
+                    absentSeconds: sp.absentSeconds,
+                    phoneSeconds: sp.phoneSeconds,
+                    phoneIncidents: sp.phoneIncidents,
+                    incidentsCount: sp.incidentsCount,
+                  }))
+                : venueStaffPosts;
             return {
               tables: evalTables,
               seatedGuests: snap.seated_guests,
@@ -1326,6 +1565,7 @@ export function mapOverviewToFrontendState(
               avgApproachMinutes,
               avgCleaningMinutes,
               events: evalEvents,
+              staffPosts: evalStaffPosts,
             };
           }
         }
@@ -1338,6 +1578,7 @@ export function mapOverviewToFrontendState(
           avgApproachMinutes,
           avgCleaningMinutes,
           events: scenarioEvents,
+          staffPosts: venueStaffPosts,
         };
       },
     };

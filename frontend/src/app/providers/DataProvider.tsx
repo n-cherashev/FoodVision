@@ -129,14 +129,14 @@ const EMPTY_SUMMARY: VenueMetricsSummary = {
 function makeFallbackScenario(venueId: VenueId): VideoScenario {
   const isPat = venueId === "pat";
   return {
-    id: isPat ? "waiter_lifecycle" : "cctv_restaurant_demo",
+    id: isPat ? "sample_video_1" : "cctv_restaurant_demo",
     venueId,
     cameraId: "hall-01",
     title: isPat ? "Основной зал · На Патриарших" : "Основной зал · На Покровке",
     subtitle: isPat
-      ? "waiter_table_lifecycle_1080p.mp4 · ожидание подключения"
+      ? "sample_video_1.mp4 · ожидание подключения"
       : "cctv_restaurant_demo.mp4 · ожидание подключения",
-    durationSeconds: isPat ? 112.5 : 43.43,
+    durationSeconds: isPat ? 193.13 : 43.43,
     defaultPreviewSeconds: 0,
     sourceUrl: getCameraVideoUrl(venueId, "hall-01"),
     processedUrl: getCameraVideoUrl(venueId, "hall-01"),
@@ -145,7 +145,7 @@ function makeFallbackScenario(venueId: VenueId): VideoScenario {
     zonesCount: 0,
     videoTime: 0,
     posterUrl: `${import.meta.env.BASE_URL}demo/${
-      isPat ? "waiter_table_lifecycle_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
+      isPat ? "sample_video_1_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
     }`,
     totalSeats: 0,
     evaluateAt: () => ({
@@ -166,7 +166,7 @@ export function DataProvider({
   dataSource?: AnalyticsDataSource;
   children: ReactNode;
 }) {
-  const { restaurant, period, params, go, page } = useRouter();
+  const { restaurant, period, dataDate, params, go, page } = useRouter();
   const fromParam = params.get("from");
   const toParam = params.get("to");
 
@@ -282,7 +282,10 @@ export function DataProvider({
         to: toParam,
       });
       setOverview(next);
-      setTimelines(undefined);
+      // Keep precomputed video timelines available for offline/idle video scrubbing (e.g. StaffPage).
+      loadStaticPlatformData()
+        .then((payload) => setTimelines(payload.timelines))
+        .catch(() => setTimelines(undefined));
       setRules(next.rules);
       setReviews(next.reviews);
       setPlans(next.plans);
@@ -420,8 +423,8 @@ export function DataProvider({
         sessionsByVenue: { pat: [], pok: [] } as Record<VenueId, OccupancySessionItem[]>,
       };
     }
-    return mapOverviewToFrontendState(overview, rules, timelines, staticMode);
-  }, [dataSource, overview, rules, staticMode, timelines]);
+    return mapOverviewToFrontendState(overview, rules, timelines, staticMode, dataDate);
+  }, [dataDate, dataSource, overview, rules, staticMode, timelines]);
 
   const cameras = useMemo(() => {
     const scopeIds = getScopeVenueIds(restaurant);
