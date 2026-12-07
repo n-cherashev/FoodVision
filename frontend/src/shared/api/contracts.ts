@@ -139,6 +139,7 @@ export interface VideoScenario {
   defaultPreviewSeconds: number;
   sourceUrl: string;
   processedUrl: string;
+  previewUrl?: string;
   streamUrl?: string;
   cameraStatus?: CameraStatus;
   zonesCount?: number;

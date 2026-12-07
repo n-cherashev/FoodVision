@@ -8,6 +8,7 @@ import { useRouter } from "@/app/router/RouterContext";
 import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { PageHead } from "@/widgets/app-shell/PageHead";
+import { CameraPreviewThumb } from "@/widgets/camera-video/CameraPreviewThumb";
 
 interface CameraChooserPageProps {
   moduleId: ModuleId | "staff";
@@ -18,6 +19,7 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
   const {
     modules,
     cameras,
+    scenariosByVenue,
     allTables,
     hourlyOccupancyByVenue,
     allEvents,
@@ -91,6 +93,7 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
             : zonesCount > 0
               ? `Готово (${zonesCount} зон)`
               : "Зоны не заданы";
+          const scenario = scenariosByVenue[cam.venueId];
 
           return (
             <div key={`${cam.venueId}-${cam.id}`} className="camera-card">
@@ -99,9 +102,14 @@ export function CameraChooserPage({ moduleId }: CameraChooserPageProps) {
                 to={url(moduleId, { restaurant: cam.venueId, camera: cam.id })}
               >
                 <div className="camera-illustration">
-                  <span className="camera-id">{cam.code}</span>
-                  <Icon name="camera" />
-                  <Badge color={badgeColor}>{statusLabel}</Badge>
+                  <CameraPreviewThumb
+                    previewUrl={scenario?.previewUrl}
+                    posterUrl={scenario?.posterUrl}
+                    title={`${cam.name} · ${getVenueName(cam.venueId)}`}
+                    cameraCode={cam.code}
+                    statusLabel={statusLabel}
+                    badgeColor={badgeColor}
+                  />
                 </div>
                 <div className="camera-card-body">
                   <h2>{cam.name}</h2>
