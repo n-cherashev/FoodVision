@@ -52,6 +52,9 @@ jobs:
         with:
           path: frontend/dist
 
+      - name: Wait for artifact index consistency
+        run: sleep 10
+
       - name: Deploy frontend
         id: deployment
         uses: actions/deploy-pages@v4
