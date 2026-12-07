@@ -25,12 +25,14 @@ export function Topbar({
 
   const periodBtnLabel =
     period === "today"
-      ? "Сегодня"
-      : period === "yesterday"
-        ? "Вчера"
-        : period === "week"
-          ? "7 дней"
-          : "Период";
+      ? "Сегодня (неделя)"
+      : period === "tomorrow"
+        ? "Завтра (неделя)"
+        : period === "yesterday"
+          ? "Вчера (неделя)"
+          : period === "week"
+            ? "7 дней"
+            : "Период";
 
   return (
     <header className="topbar">

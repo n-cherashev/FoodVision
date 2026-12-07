@@ -4,7 +4,7 @@ FROM python:3.12-slim-bookworm
 
 # System libraries required by opencv-python (no GUI is used at runtime).
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
+    && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv
 
