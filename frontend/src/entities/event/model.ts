@@ -3,6 +3,7 @@ import type {
   EventReviewStatus,
   ModuleId,
   OperationalEvent,
+  VenueId,
 } from "@/shared/api/contracts";
 import type { BadgeColor } from "@/shared/ui/Badge";
 import { getVenueName } from "@/shared/mocks/directory";
@@ -24,6 +25,7 @@ export function getEventReviewStatus(
 
 export interface EventFilterCriteria {
   module?: ModuleId;
+  venue?: VenueId | null;
   camera?: string | null;
   eventStatus?: EventReviewStatus | "";
   eventModule?: ModuleId | "";
@@ -41,6 +43,9 @@ export function filterOperationalEvents(
 
   if (criteria.module) {
     result = result.filter((e) => e.module === criteria.module);
+  }
+  if (criteria.venue) {
+    result = result.filter((e) => e.venue === criteria.venue);
   }
   if (criteria.camera) {
     result = result.filter((e) => e.camera === criteria.camera);

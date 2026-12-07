@@ -11,7 +11,7 @@ import type {
   TableEntity,
   VenueScope,
 } from "@/shared/api/contracts";
-import { exportExcelReportRemote } from "@/shared/api/backendClient";
+import { exportExcelReportRemote, IS_STATIC_MODE } from "@/shared/api/backendClient";
 import { triggerBlobDownload, triggerWorkbookDownload, type XlsxSheet } from "@/shared/lib/xlsx";
 import { getVenueName, MODULES } from "@/shared/mocks/directory";
 import { getTableStateLabel } from "@/entities/table/model";
@@ -189,17 +189,33 @@ export function buildReportSheets(input: BuildReportInput): XlsxSheet[] {
     ]);
   }
 
-  if (forecastContext) {
-    sheets.push([
-      "План смены",
-      [
+  if (forecastContext || (input.forecastHours && input.forecastHours.length > 0 && (metricsFlags?.forecast ?? true))) {
+    const forecastRows: (string | number)[][] = [];
+    if (forecastContext) {
+      forecastRows.push(
         ["Показатель", "Значение"],
         ["Дата", forecastContext.planDate],
         ["Пик гостей", forecastContext.peak],
         ["Гостей на официанта", forecastContext.norm],
         ["Рекомендовано официантов", forecastContext.need],
-      ],
-    ]);
+        []
+      );
+    }
+    if (input.forecastHours && input.forecastHours.length > 0) {
+      forecastRows.push(
+        ["Час", "Ср. гостей", "Пик гостей", "Загрузка, %", "Официанты", "Хостес", "Бармены"],
+        ...input.forecastHours.map((h) => [
+          h.label,
+          h.expectedAvgGuests,
+          h.expectedPeakGuests,
+          h.expectedOccupancyPct,
+          h.waiters,
+          h.hostess,
+          h.bartenders,
+        ])
+      );
+    }
+    sheets.push(["План смены", forecastRows]);
   }
 
   if (includeEvents) {
@@ -320,6 +336,27 @@ export function createAndDownloadReport(input: BuildReportInput): SavedReport {
     }),
     sheets,
   };
+
+  if (IS_STATIC_MODE) {
+    const usePrebuiltStyled = input.module === "all" && input.withMetrics && input.withEvents;
+    if (usePrebuiltStyled) {
+      const staticReportUrl = `${import.meta.env.BASE_URL}demo/reports/Restovision_${input.scope}.xlsx`;
+      void fetch(staticReportUrl)
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.blob();
+        })
+        .then((blob) => {
+          triggerBlobDownload(blob, name);
+        })
+        .catch(() => {
+          triggerWorkbookDownload(sheets, name);
+        });
+    } else {
+      triggerWorkbookDownload(sheets, name);
+    }
+    return report;
+  }
 
   const payload = buildBackendReportPayload(input);
   void exportExcelReportRemote(payload)
