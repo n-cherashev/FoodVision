@@ -39,13 +39,18 @@ export function TablesPage() {
 
   const statusFilter = (params.get("status") ?? "") as PhysicalTableState | "";
   const viewMode = params.get("view") === "list" ? "list" : "map";
-  const activeCamera = cameras.find((c) => c.id === params.get("camera")) ?? cameras[0];
+  const activeCamera =
+    cameras.find((c) => c.id === params.get("camera") && c.venueId === venueId) ??
+    cameras.find((c) => c.id === params.get("camera")) ??
+    cameras.find((c) => c.venueId === venueId) ??
+    cameras[0];
 
   const occupiedCount = tables.filter((t) => t.state === "occupied").length;
   const dirtyCount = tables.filter((t) => t.state === "dirty").length;
   const readyCount = tables.filter((t) => t.state === "ready").length;
   const tableEvents = filterOperationalEvents(allEvents, reviews, {
     module: "tables",
+    venue: venueId,
     camera: activeCamera?.id ?? null,
   });
 
