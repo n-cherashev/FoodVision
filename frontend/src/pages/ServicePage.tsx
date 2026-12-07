@@ -38,7 +38,11 @@ export function ServicePage() {
 
   const stageFilter = params.get("stage") ?? "";
   const onlyDelays = params.get("delays") === "1";
-  const activeCamera = cameras.find((c) => c.id === params.get("camera")) ?? cameras[0];
+  const activeCamera =
+    cameras.find((c) => c.id === params.get("camera") && c.venueId === venueId) ??
+    cameras.find((c) => c.id === params.get("camera")) ??
+    cameras.find((c) => c.venueId === venueId) ??
+    cameras[0];
 
   let occupiedTables = evaluation.tables.filter((t) => t.state === "occupied");
   if (onlyDelays) {
@@ -52,6 +56,7 @@ export function ServicePage() {
 
   const serviceEvents = filterOperationalEvents(allEvents, reviews, {
     module: "service",
+    venue: venueId,
     camera: activeCamera?.id ?? null,
   }).filter((ev) => {
     if (stageFilter === "approach" && ev.key !== "approach") return false;
