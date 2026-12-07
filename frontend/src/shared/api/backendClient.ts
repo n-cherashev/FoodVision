@@ -1499,8 +1499,13 @@ export function mapOverviewToFrontendState(
       v.id === "pat"
         ? "sample_video_1_processed.mp4"
         : "cctv_restaurant_demo_processed.mp4";
+    const staticPreviewFile =
+      v.id === "pat"
+        ? "sample_video_1_preview.mp4"
+        : "cctv_restaurant_demo_preview.mp4";
     const staticSourceUrl = `${import.meta.env.BASE_URL}demo/${staticSourceFile}`;
     const staticProcessedUrl = `${import.meta.env.BASE_URL}demo/${staticProcessedFile}`;
+    const staticPreviewUrl = `${import.meta.env.BASE_URL}demo/${staticPreviewFile}`;
 
     const venueStaffPosts = staffPosts.filter((p) => p.venue === v.id);
 
@@ -1517,6 +1522,7 @@ export function mapOverviewToFrontendState(
           : v.camera.videoTime || 0,
       sourceUrl: staticMode ? staticSourceUrl : getCameraVideoUrl(v.id, v.camera.id),
       processedUrl: staticProcessedUrl,
+      previewUrl: staticPreviewUrl,
       streamUrl: staticMode ? "" : getCameraStreamUrl(v.id, v.camera.id, "video"),
       cameraStatus: v.camera.status,
       zonesCount: v.zones.length,

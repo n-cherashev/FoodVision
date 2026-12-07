@@ -4,10 +4,12 @@ import { useRouter } from "@/app/router/RouterContext";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
 import { formatDurationRu } from "@/shared/lib/format";
+import { getVenueName } from "@/shared/mocks/directory";
 import { Badge } from "@/shared/ui/Badge";
 import { Icon } from "@/shared/ui/Icon";
 import { Panel } from "@/shared/ui/Panel";
 import { PageHead } from "@/widgets/app-shell/PageHead";
+import { CameraPreviewThumb } from "@/widgets/camera-video/CameraPreviewThumb";
 import { EventList } from "@/widgets/events-list/EventList";
 import { HourlyChart } from "@/widgets/occupancy-charts/HourlyChart";
 
@@ -20,6 +22,7 @@ export function HomePage() {
     rules,
     backendConnected,
     cameras,
+    scenariosByVenue,
     staffPosts,
     hourlyOccupancyByVenue,
     summaryByVenue,
@@ -226,7 +229,7 @@ export function HomePage() {
         </Link>
       </div>
 
-      <div className="home-grid">
+      <div className="home-grid has-cameras">
         <Panel
           title="Требуют внимания"
           subtitle="Последние наблюдения и отклонения от нормативов"
@@ -273,6 +276,47 @@ export function HomePage() {
                 <span>План смены</span>
               </Link>
             </div>
+          </div>
+        </Panel>
+
+        <Panel
+          title="Камеры"
+          subtitle="AI-разметка · 1 кадр в 5 сек"
+          right={<Badge>{cameras.length}</Badge>}
+        >
+          <div className="home-camera-list">
+            {cameras.map((cam) => {
+              const isRunning = cam.status === "running";
+              const zonesCount = cam.zonesCount ?? 0;
+              const statusLabel = isRunning
+                ? "Live"
+                : zonesCount > 0
+                  ? `${zonesCount} зон`
+                  : "Без зон";
+              const badgeColor = isRunning ? "green" : zonesCount > 0 ? "amber" : "";
+              const scenario = scenariosByVenue[cam.venueId];
+
+              return (
+                <article key={`${cam.venueId}-${cam.id}`} className="home-camera-item">
+                  <div className="home-camera-frame">
+                    <CameraPreviewThumb
+                      previewUrl={scenario?.previewUrl}
+                      posterUrl={scenario?.posterUrl}
+                      title={`${cam.name} · ${getVenueName(cam.venueId)}`}
+                      cameraCode={cam.code}
+                      statusLabel={statusLabel}
+                      badgeColor={badgeColor}
+                    />
+                  </div>
+                  <div className="home-camera-meta">
+                    <strong>{cam.name}</strong>
+                    <span>
+                      {getVenueName(cam.venueId)} · {cam.zone}
+                    </span>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </Panel>
       </div>
