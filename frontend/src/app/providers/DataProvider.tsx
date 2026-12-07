@@ -140,6 +140,9 @@ function makeFallbackScenario(venueId: VenueId): VideoScenario {
     defaultPreviewSeconds: 0,
     sourceUrl: getCameraVideoUrl(venueId, "hall-01"),
     processedUrl: getCameraVideoUrl(venueId, "hall-01"),
+    previewUrl: `${import.meta.env.BASE_URL}demo/${
+      isPat ? "sample_video_1_preview.mp4" : "cctv_restaurant_demo_preview.mp4"
+    }`,
     streamUrl: getCameraStreamUrl(venueId, "hall-01", "video"),
     cameraStatus: "idle",
     zonesCount: 0,
