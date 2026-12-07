@@ -17,9 +17,15 @@ builder.Services.AddOrdersApplication();
 builder.Services.AddHandlers(typeof(FoodVision.Tables.Application.Features.GetTableZonesHandler).Assembly);
 builder.Services.AddHandlers(typeof(FoodVision.Orders.Application.Features.OpenOrderHandler).Assembly);
 builder.Services.AddSingleton<PlatformStateStore>();
+builder.Services.AddSingleton<StaticDemoRepository>();
 builder.Services.AddSingleton<RealtimeEventsHub>();
 builder.Services.AddHttpClient("notifications");
+builder.Services.AddHttpClient("ollama", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(90);
+});
 builder.Services.AddSingleton<NotificationService>();
+builder.Services.AddSingleton<AssistantService>();
 builder.Services.AddHttpClient<AnalyticsClient>(client =>
 {
     var baseUrl = builder.Configuration["Analytics:BaseUrl"] ?? "http://localhost:5000";
@@ -37,6 +43,7 @@ using (var scope = app.Services.CreateScope())
     foreach (var migrator in scope.ServiceProvider.GetServices<IModuleDatabaseMigrator>())
         await migrator.MigrateAsync();
     await scope.ServiceProvider.GetRequiredService<PlatformStateStore>().EnsureInitializedAsync();
+    await scope.ServiceProvider.GetRequiredService<StaticDemoRepository>().SeedDatabaseFromStaticIfNeededAsync();
 }
 app.UseWebSockets();
 app.UseCors();

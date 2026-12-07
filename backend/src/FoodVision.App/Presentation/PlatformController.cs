@@ -17,11 +17,13 @@ public sealed partial class PlatformController(
     IDispatcher dispatcher,
     AnalyticsClient analyticsClient,
     PlatformStateStore stateStore,
+    StaticDemoRepository staticDemoRepo,
+    AssistantService assistantService,
     NotificationService notificationService) : ControllerBase
 {
     private static readonly VenueDefinition[] DefaultVenues =
     [
-        new("pat", "На Патриарших", "Москва · Малая Бронная, 18", "waiter_lifecycle", "hall-01", "CAM 01", "Основной зал"),
+        new("pat", "На Патриарших", "Москва · Малая Бронная, 18", "sample_video_1", "hall-01", "CAM 01", "Основной зал"),
         new("pok", "На Покровке", "Москва · Покровка, 16", "cctv_restaurant_demo", "hall-01", "CAM 01", "Основной зал"),
     ];
 
@@ -45,10 +47,12 @@ public sealed partial class PlatformController(
         var localNow = DateTimeOffset.UtcNow.ToOffset(offset);
         var today = DateOnly.FromDateTime(localNow.Date);
         var (fromDate, toDate) = ResolveDateRange(period, from, to, today);
+        var heatmapEndDate = toDate;
+        var heatmapStartDate = fromDate < toDate.AddDays(-6) ? fromDate : toDate.AddDays(-6);
         var rangeStartUtc = new DateTimeOffset(fromDate.ToDateTime(TimeOnly.MinValue), offset).ToUniversalTime();
         var rangeEndUtc = new DateTimeOffset(toDate.ToDateTime(TimeOnly.MaxValue), offset).ToUniversalTime();
-        var heatmapStartUtc = new DateTimeOffset(today.AddDays(-27).ToDateTime(TimeOnly.MinValue), offset).ToUniversalTime();
-        var heatmapEndUtc = new DateTimeOffset(today.ToDateTime(TimeOnly.MaxValue), offset).ToUniversalTime();
+        var heatmapStartUtc = new DateTimeOffset(heatmapStartDate.ToDateTime(TimeOnly.MinValue), offset).ToUniversalTime();
+        var heatmapEndUtc = new DateTimeOffset(heatmapEndDate.ToDateTime(TimeOnly.MaxValue), offset).ToUniversalTime();
 
         var analyticsNode = await analyticsClient.GetCamerasAsync(cancellationToken);
         var analyticsCameras = new Dictionary<string, JsonNode>(StringComparer.Ordinal);
@@ -141,8 +145,13 @@ public sealed partial class PlatformController(
                 .ToList();
             var totalCapacity = Math.Max(0, tableZonesOnly.Sum(z => z.Capacity));
 
-            var periodSnapshots = AggregateVenueSnapshotsByBucket(rawPeriodSnapshots, totalCapacity);
-            var heatmapSnapshots = AggregateVenueSnapshotsByBucket(rawHeatmapSnapshots, totalCapacity);
+            var projectedPeriod = staticDemoRepo.ProjectLoopedSnapshotsForWindow(
+                v.Id, fromDate, toDate, offset, totalCapacity, tableZonesOnly.Count, rawPeriodSnapshots);
+            var projectedHeatmap = staticDemoRepo.ProjectLoopedSnapshotsForWindow(
+                v.Id, heatmapStartDate, heatmapEndDate, offset, totalCapacity, tableZonesOnly.Count, rawHeatmapSnapshots);
+
+            var periodSnapshots = AggregateVenueSnapshotsByBucket(projectedPeriod, totalCapacity);
+            var heatmapSnapshots = AggregateVenueSnapshotsByBucket(projectedHeatmap, totalCapacity);
 
             var hourlyOccupancy = BuildHourlyOccupancy(periodSnapshots, totalCapacity, offset);
             var dailyHourlyHeatmap = BuildDailyHourlyHeatmap(heatmapSnapshots, totalCapacity, offset);
@@ -310,12 +319,15 @@ public sealed partial class PlatformController(
     {
         return period switch
         {
-            "yesterday" => (today.AddDays(-1), today.AddDays(-1)),
+            "tomorrow" => (today.AddDays(-5), today.AddDays(1)),
+            "yesterday" => (today.AddDays(-7), today.AddDays(-1)),
             "week" => (today.AddDays(-6), today),
             "custom" when DateOnly.TryParse(fromRaw, CultureInfo.InvariantCulture, out var f)
                      && DateOnly.TryParse(toRaw, CultureInfo.InvariantCulture, out var t) =>
                 f <= t ? (f, t) : (t, f),
-            _ => (today, today),
+            "custom" when DateOnly.TryParse(toRaw, CultureInfo.InvariantCulture, out var anchor) =>
+                (anchor.AddDays(-6), anchor),
+            _ => (today.AddDays(-6), today),
         };
     }
 
@@ -616,12 +628,21 @@ public sealed partial class PlatformController(
         foreach (var vid in scopeVenues)
         {
             var zones = await dispatcher.Send<IReadOnlyList<TableZoneDto>, GetTableZonesQuery>(new(vid), cancellationToken);
-            var cap = Math.Max(0, zones.Value
+            var tableZonesOnly = zones.Value
                 .Where(z => string.Equals(z.ZoneType, "table", StringComparison.OrdinalIgnoreCase))
-                .Sum(z => z.Capacity));
+                .ToList();
+            var cap = Math.Max(0, tableZonesOnly.Sum(z => z.Capacity));
             totalCapacity += cap;
             var raw = await stateStore.GetOccupancySnapshotsAsync(vid, historyStartUtc, historyEndUtc, cancellationToken);
-            allAggregated.AddRange(AggregateVenueSnapshotsByBucket(raw, cap));
+            var projected = staticDemoRepo.ProjectLoopedSnapshotsForWindow(
+                vid,
+                targetDate.AddDays(-7),
+                targetDate.AddDays(-1),
+                offset,
+                cap,
+                tableZonesOnly.Count,
+                raw);
+            allAggregated.AddRange(AggregateVenueSnapshotsByBucket(projected, cap));
         }
         if (totalCapacity <= 0) totalCapacity = 24;
 
@@ -764,6 +785,31 @@ public sealed partial class PlatformController(
             lowLoadIntervals,
             hours = hoursList,
         });
+    }
+
+    [HttpPost("reports/excel")]
+    public async Task<IActionResult> ExportExcelReport(CancellationToken cancellationToken)
+    {
+        using var reader = new StreamReader(Request.Body, System.Text.Encoding.UTF8);
+        var rawJson = await reader.ReadToEndAsync(cancellationToken);
+        var (statusCode, bytes, contentType) = await analyticsClient.PostBinaryAsync(
+            "/api/reports/excel",
+            string.IsNullOrWhiteSpace(rawJson) ? "{}" : rawJson,
+            cancellationToken);
+        if (statusCode < 200 || statusCode >= 300)
+        {
+            return StatusCode(statusCode, new { error = "Не удалось сформировать Excel-отчёт" });
+        }
+        return File(bytes, contentType, "restovision-report.xlsx");
+    }
+
+    [HttpPost("assistant/chat")]
+    public async Task<IActionResult> AssistantChat(
+        [FromBody] AssistantChatRequest request,
+        CancellationToken cancellationToken)
+    {
+        var response = await assistantService.ChatAsync(request, cancellationToken);
+        return Ok(response);
     }
 
     private sealed record VenueDefinition(

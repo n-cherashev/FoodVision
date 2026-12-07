@@ -12,6 +12,7 @@ import { PeriodDialog } from "@/widgets/drawers/PeriodDialog";
 import { AssistantDrawer } from "@/widgets/drawers/AssistantDrawer";
 import { ZoneEditorDialog } from "@/features/zone-editor/ZoneEditorDialog";
 import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
+import { getPeriodDateRange } from "@/app/router/routes";
 
 export function AppLayout() {
   const [menuOpen, setMenuOpen] = useState(false);
@@ -61,11 +62,9 @@ export function AppLayout() {
       ? allEvents.find((e) => e.id === activeModal.eventId) ?? null
       : null;
 
-  const todayDate = new Date();
-  const weekStartDate = new Date(todayDate);
-  weekStartDate.setDate(weekStartDate.getDate() - 6);
-  const defaultFrom = weekStartDate.toISOString().slice(0, 10);
-  const defaultTo = todayDate.toISOString().slice(0, 10);
+  const activeRange = getPeriodDateRange(params);
+  const defaultFrom = activeRange.from;
+  const defaultTo = activeRange.to;
 
   const scopedHourly = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant);
   const peakGuests =

@@ -14,6 +14,9 @@ custom font sizes do not overlap.
 
 import cv2
 import numpy as np
+from PIL import Image, ImageDraw
+
+from utils.cv_text import bgr_to_rgb, get_pil_font
 
 # BGR colors (RESTOVISION dark theme + semantic service state colors)
 _BG = (36, 31, 30)          # #1E1F24 dark background
@@ -38,13 +41,13 @@ _STATE_BGR = {
 }
 
 _STATE_SHORT = {
-    "available": "FREE",
-    "waiting_service": "WAIT",
-    "alert_overdue": "SLA!",
-    "serviced": "SERV",
-    "dining": "DINE",
-    "needs_cleaning": "DIRTY",
-    "cleaning": "CLEAN",
+    "available": "СВОБ",
+    "waiting_service": "ЖДЁТ",
+    "alert_overdue": "ПРОСР",
+    "serviced": "ОБСЛ",
+    "dining": "ГОСТИ",
+    "needs_cleaning": "УБР!",
+    "cleaning": "УБОР",
 }
 
 _PAD = 15
@@ -163,6 +166,7 @@ class RestaurantDashboard:
     def render(self, height: int) -> np.ndarray:
         """Draw the dashboard panel with the given height and return it."""
         panel = np.full((height, self.width, 3), _BG, dtype=np.uint8)
+        self._pending_texts: list[tuple[str, int, int, float, tuple[int, int, int], int, bool]] = []
         pad = _PAD
 
         # Project title at the very top (wraps to two lines if it does not fit)
@@ -180,15 +184,15 @@ class RestaurantDashboard:
         total = len(self.tables)
         capacity = sum(int(table.get("max", 0)) for table in self.tables)
 
-        y = self._stat_section(panel, y, "TABLE OCCUPANCY", occupied, total, _GREEN)
-        y = self._stat_section(panel, y, "SEATED GUESTS", self._seated_guests, capacity, _BLUE)
+        y = self._stat_section(panel, y, "ЗАНЯТО СТОЛОВ", occupied, total, _GREEN)
+        y = self._stat_section(panel, y, "ГОСТЕЙ В ЗАЛЕ", self._seated_guests, capacity, _BLUE)
 
-        # Table status: colored dot, ID, count/max or FREE, timer when occupied
-        y = self._draw(panel, "TABLE STATUS", pad, y, self.heading_scale, _GRAY, self.heading_thickness)
+        # Table status: colored dot, ID, count/max or СВОБ, timer when occupied
+        y = self._draw(panel, "СТАТУС СТОЛОВ", pad, y, self.heading_scale, _GRAY, self.heading_thickness)
         y += 6
 
         row_count = max(1, len(self.tables))
-        row_h = max(12, min(24, (height - y - _PAD) // row_count))
+        row_h = max(14, min(26, (height - y - _PAD) // row_count))
 
         id_x = pad + 12
         ids_width = max(
@@ -209,12 +213,12 @@ class RestaurantDashboard:
             service_state = svc.get("service_state", "dining" if count > 0 else "available")
             visits = svc.get("staff_visits_count", 0)
             color = _STATE_BGR.get(service_state, _RED if count > 0 else _GREEN)
-            short_tag = _STATE_SHORT.get(service_state, "FREE")
+            short_tag = _STATE_SHORT.get(service_state, "СВОБ")
 
             cv2.circle(panel, (pad + 4, top + row_h // 2), 3, color, -1)
             self._text(panel, tid, id_x, baseline, self.table_id_scale, _PRIMARY, self.table_id_thickness)
 
-            status_label = f"{count}/{table['max']} {short_tag} v:{visits}" if (count > 0 or service_state != "available") else "FREE"
+            status_label = f"{count}/{table['max']} {short_tag} ·{visits}" if (count > 0 or service_state != "available") else "СВОБ"
             self._text(
                 panel, status_label, count_x, baseline,
                 self.table_count_scale, color, self.table_count_thickness,
@@ -234,6 +238,18 @@ class RestaurantDashboard:
                     panel, self._duration_text(tid), baseline,
                     self.timer_scale, color, self.timer_thickness,
                 )
+
+        if self._pending_texts:
+            img = Image.fromarray(cv2.cvtColor(panel, cv2.COLOR_BGR2RGB))
+            draw = ImageDraw.Draw(img)
+            for txt, tx, ty, scale, col, thickness, _ in self._pending_texts:
+                px_size = max(10, int(round(scale * 34)))
+                font = get_pil_font(px_size, bold=(thickness >= 2))
+                bbox = draw.textbbox((0, 0), txt, font=font)
+                # ty is baseline; align top cleanly above baseline
+                h_box = max(1, int(bbox[3] - bbox[1]))
+                draw.text((tx, ty - h_box - bbox[1]), txt, font=font, fill=bgr_to_rgb(col))
+            return cv2.cvtColor(np.asarray(img), cv2.COLOR_RGB2BGR)
 
         return panel
 
@@ -285,10 +301,10 @@ class RestaurantDashboard:
         return [first, second]
 
     def _measure(self, text: str, scale: float, thickness: int) -> tuple[int, int]:
-        (width, height), _ = cv2.getTextSize(
-            text, cv2.FONT_HERSHEY_SIMPLEX, scale, thickness
-        )
-        return width, height
+        px_size = max(10, int(round(scale * 34)))
+        font = get_pil_font(px_size, bold=(thickness >= 2))
+        bbox = font.getbbox(text)
+        return max(1, int(bbox[2] - bbox[0])), max(1, int(bbox[3] - bbox[1]))
 
     def _draw(self, panel, text, x, y, scale, color, thickness):
         """Draw text with its glyph box top at y; return y just below it."""
@@ -297,10 +313,13 @@ class RestaurantDashboard:
         return y + height
 
     def _text(self, panel, text, x, y, scale, color, thickness=1):
-        cv2.putText(
-            panel, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
-            scale, color, thickness, cv2.LINE_AA,
-        )
+        if hasattr(self, "_pending_texts"):
+            self._pending_texts.append((text, int(x), int(y), float(scale), color, int(thickness), False))
+        else:
+            cv2.putText(
+                panel, text, (x, y), cv2.FONT_HERSHEY_SIMPLEX,
+                scale, color, thickness, cv2.LINE_AA,
+            )
 
     def _right_text(self, panel, text, y, scale, color, thickness=1):
         width, _ = self._measure(text, scale, thickness)

@@ -20,15 +20,20 @@ from config import settings
 from services.dish_detector import DishDetector
 from services.video_processor import VideoProcessor
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEMO_DIR = REPO_ROOT / "frontend" / "public" / "demo"
-CLIPS_OUT_DIR = DEMO_DIR / "clips"
-STATIC_JSON_PATH = DEMO_DIR / "static-platform-data.json"
-MODELS_DIR = REPO_ROOT / "models"
+_p = Path(__file__).resolve()
+REPO_ROOT = _p.parents[2] if len(_p.parents) > 2 else Path("/app")
+DEMO_DIR = Path(os.environ.get("DEMO_SRC_DIR", str(REPO_ROOT / "frontend" / "public" / "demo")))
+OUT_DIR = Path(os.environ.get("DEMO_OUT_DIR", str(DEMO_DIR)))
+CLIPS_OUT_DIR = OUT_DIR / "clips"
+STATIC_JSON_PATH = OUT_DIR / "static-platform-data.json"
+MODELS_DIR = Path(os.environ.get("MODELS_DIR", str(REPO_ROOT / "models")))
 BACKEND_URL = os.environ.get("BACKEND_URL", "http://localhost:8080")
 
 
 def _transcode_h264(raw_path: Path, out_path: Path, crf: int = 24) -> None:
+    if shutil.which("ffmpeg") is None:
+        shutil.copy2(raw_path, out_path)
+        return
     subprocess.run(
         [
             "ffmpeg",
@@ -161,12 +166,13 @@ def _process_venue_video(
     src_video = DEMO_DIR / cam["videoFilename"]
 
     is_pat = venue_id == "pat"
-    out_video = DEMO_DIR / (
-        "waiter_table_lifecycle_processed.mp4" if is_pat else "cctv_restaurant_demo_processed.mp4"
+    out_video = OUT_DIR / (
+        "sample_video_1_processed.mp4" if is_pat else "cctv_restaurant_demo_processed.mp4"
     )
-    poster_path = DEMO_DIR / (
-        "waiter_table_lifecycle_poster.jpg" if is_pat else "cctv_restaurant_demo_poster.jpg"
+    poster_path = OUT_DIR / (
+        "sample_video_1_poster.jpg" if is_pat else "cctv_restaurant_demo_poster.jpg"
     )
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
 
     zones_cfg = [
         {
@@ -342,6 +348,7 @@ def _process_venue_video(
     with (
         patch.object(settings, "MODEL_PATH", str(MODELS_DIR / "yolo11x-pose.pt")),
         patch.object(settings, "HALF", False),
+        patch.object(settings, "DISH_CHECK_INTERVAL_SECONDS", 0.5),
         patch.object(settings, "CLIPS_DIR", str(clips_staging)),
         patch("services.video_processor.sync_table_state", side_effect=_fake_sync_table_state),
         patch("services.video_processor.sync_session_service_metrics", side_effect=_fake_sync_service),
@@ -488,6 +495,14 @@ def _process_venue_video(
             },
         },
         "tableStates": table_states,
+        "staffPosts": [
+            {
+                "sessionId": session_id,
+                "restaurantId": venue_id,
+                **sp,
+            }
+            for sp in list((last_stats or {}).get("staff_posts", []))
+        ],
         "events": recorded_events,
         "occupancySessions": recorded_sessions_sorted,
         "metricsSummary": _compute_metrics_summary(recorded_sessions_sorted, final_tables),
@@ -511,7 +526,15 @@ def main() -> None:
 
     pose_model_path = MODELS_DIR / "yolo11x-pose.pt"
     dish_model_path = MODELS_DIR / "yolo11x.onnx"
-    pose_device = "mps" if __import__("torch").backends.mps.is_available() else "cpu"
+    import torch
+
+    if torch.cuda.is_available():
+        pose_device = "cuda:0"
+    elif torch.backends.mps.is_available():
+        pose_device = "mps"
+    else:
+        pose_device = "cpu"
+    print(f"[generate_static_demo] pose_device={pose_device}", flush=True)
     pose_model = YOLO(str(pose_model_path), task="pose")
     dish_detector = DishDetector(model_path=str(dish_model_path), device="cpu")
 

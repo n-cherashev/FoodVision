@@ -56,7 +56,7 @@ export const VENUES: Venue[] = [
     id: "pat",
     name: "На Патриарших",
     address: "Москва · Малая Бронная, 18",
-    scenarioId: "waiter_lifecycle",
+    scenarioId: "sample_video_1",
   },
   {
     id: "pok",
@@ -73,8 +73,8 @@ export const CAMERAS: Camera[] = [
     name: "Основной зал",
     code: "CAM 01",
     modules: ["tables", "service", "occupancy"],
-    zone: "Стол T-01 · 4 места",
-    scenarioId: "waiter_lifecycle",
+    zone: "Столы T-01 – T-05",
+    scenarioId: "sample_video_1",
   },
   {
     id: "hall-01",
