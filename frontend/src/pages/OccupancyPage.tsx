@@ -1,400 +1,231 @@
-import { Link } from "react-router-dom";
-import type { HourlyOccupancyPoint, VenueId } from "@/shared/api/contracts";
-import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
-import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
-import { DataFreshnessBanner } from "@/shared/ui/DataFreshnessBanner";
-import { Icon } from "@/shared/ui/Icon";
+import { useMemo } from "react";
+import type { VenueId } from "@/shared/api/contracts";
+import { AssistantEntry } from "@/shared/ui/AssistantEntry";
+import { KpiStrip, type KpiCardData } from "@/shared/ui/KpiStrip";
 import { Panel } from "@/shared/ui/Panel";
-import { StatStrip } from "@/shared/ui/StatCard";
-import { ModulePageHead } from "@/widgets/app-shell/ModulePageHead";
-import { CameraVideoPanel } from "@/widgets/camera-video/CameraVideoPanel";
+import { StatSummaryPanel, type StatItem } from "@/shared/ui/StatCard";
+import { CameraPanel } from "@/widgets/camera-video/CameraPanel";
 import { HourlyChart } from "@/widgets/occupancy-charts/HourlyChart";
-import { WeeklyHeatmap } from "@/widgets/occupancy-charts/WeeklyHeatmap";
+import { MonitoringMenu } from "@/widgets/app-shell/MonitoringMenu";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 
+function minutesValue(seconds: number | null): string | null {
+  if (seconds === null || !Number.isFinite(seconds)) return null;
+  return (Math.round((seconds / 60) * 10) / 10).toFixed(1).replace(".", ",");
+}
+
 export function OccupancyPage() {
-  const { restaurant, period, periodLabel, dataDate, params, url, setFilter } =
-    useRouter();
+  const { restaurant, params, setFilter } = useRouter();
   const {
     cameras,
-    staffPosts,
     scenariosByVenue,
+    sessionsByVenue,
     hourlyOccupancyByVenue,
-    heatmapByVenue,
     summaryByVenue,
     videoTimes,
     setVideoTime,
     rules,
-    reviews,
-    allEvents,
-    saveReport,
+    openAssistantModal,
   } = useAppData();
 
   const venueId: VenueId = restaurant === "pok" ? "pok" : "pat";
   const scenario = scenariosByVenue[venueId];
   const currentTime = videoTimes[venueId];
+  const summary = summaryByVenue[venueId];
   const evaluation = scenario.evaluateAt(currentTime, rules);
   const hourlyPoints = hourlyOccupancyByVenue[venueId] ?? [];
-  const heatmapRows = heatmapByVenue[venueId] ?? [];
-  const summary = summaryByVenue[venueId];
+  const sessions = sessionsByVenue[venueId] ?? [];
+
+  const venueCameras = cameras.filter((camera) => camera.venueId === venueId);
+  const activeCamera =
+    venueCameras.find((camera) => camera.id === params.get("camera")) ?? venueCameras[0] ?? cameras[0];
 
   const hourFilter = params.get("hour") ?? "";
-  const activeCamera = cameras.find((c) => c.id === params.get("camera")) ?? cameras[0];
-  const totalCap = Math.max(1, evaluation.tables.reduce((s, t) => s + t.capacity, 0));
-  const standingGuests = evaluation.standingGuests ?? 0;
-  const totalGuests = evaluation.totalGuests ?? evaluation.seatedGuests + standingGuests;
-  const occPct = evaluation.tables.length > 0 ? Math.round((evaluation.seatedGuests / totalCap) * 100) : 0;
+  const activeHourly = hourlyPoints.filter((point) => point.hasData);
+  const totalGuests =
+    evaluation.totalGuests ?? evaluation.seatedGuests + (evaluation.standingGuests ?? 0);
 
-  const activeHourly = hourlyPoints.filter((p) => p.hasData);
-  const maxHourlyPeak = Math.max(0, ...activeHourly.map((p) => p.maxGuests));
-  const peakHours = activeHourly.filter(
-    (p) => p.occupancyPct >= 70 || (maxHourlyPeak > 0 && p.maxGuests >= Math.ceil(maxHourlyPeak * 0.8))
-  );
-  const lowLoadHours = activeHourly.filter((p) => p.occupancyPct <= 25);
+  const avgFlow =
+    activeHourly.length > 0
+      ? Math.round(activeHourly.reduce((sum, point) => sum + point.maxGuests, 0) / activeHourly.length)
+      : 0;
+  const avgGuests =
+    activeHourly.length > 0
+      ? Math.round(activeHourly.reduce((sum, point) => sum + point.avgGuests, 0) / activeHourly.length)
+      : 0;
+  const maxGuests = activeHourly.length > 0 ? Math.max(...activeHourly.map((point) => point.maxGuests)) : 0;
 
-  const selectedHourPoint = hourFilter
-    ? hourlyPoints.find((p) => String(p.hour) === hourFilter) ?? null
-    : null;
-  const visibleHourlyPoints = hourFilter
-    ? hourlyPoints.filter((p) => {
-        const h = Number(hourFilter);
-        return p.hour >= h && p.hour <= h + 1;
+  const tableCodes = evaluation.tables.map((table) => table.code);
+  const tablesRange = tableCodes.length
+    ? `Столы ${tableCodes[0]} – ${tableCodes[tableCodes.length - 1]}`
+    : activeCamera?.zone ?? "Все столы";
+
+  const avgIntervalSeconds = useMemo(() => {
+    const byTable = new Map<string, number[]>();
+    for (const session of sessions) {
+      const list = byTable.get(session.tableId) ?? [];
+      list.push(session.startedAt);
+      byTable.set(session.tableId, list);
+    }
+    const gaps: number[] = [];
+    for (const starts of byTable.values()) {
+      starts.sort((a, b) => a - b);
+      for (let index = 1; index < starts.length; index += 1) {
+        const gap = starts[index] - starts[index - 1];
+        if (gap > 0) gaps.push(gap);
+      }
+    }
+    if (!gaps.length) return null;
+    return gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length;
+  }, [sessions]);
+
+  const seatingsPerTable = useMemo(() => {
+    const distinctTables = new Set(sessions.map((session) => session.tableId)).size;
+    if (!distinctTables) return null;
+    return Math.round((sessions.length / distinctTables) * 10) / 10;
+  }, [sessions]);
+
+  /** Minutes each table was occupied (or idle) during the observed period. */
+  const occupiedMinutesPerTable = useMemo(() => {
+    const tables = new Set(sessions.map((session) => session.tableId));
+    if (!tables.size) return null;
+    const total = sessions.reduce(
+      (sum, session) =>
+        sum + Math.max(0, (session.endedAt ?? session.startedAt) - session.startedAt),
+      0
+    );
+    return Math.round(total / tables.size / 60);
+  }, [sessions]);
+
+  const peakHours = activeHourly
+    .filter(
+      (point) =>
+        point.occupancyPct >= 70 ||
+        (maxGuests > 0 && point.maxGuests >= Math.ceil(maxGuests * 0.8))
+    )
+    .slice(0, 5);
+
+  const visiblePoints = hourFilter
+    ? hourlyPoints.filter((point) => {
+        const hour = Number(hourFilter);
+        return point.hour >= hour && point.hour <= hour + 1;
       })
     : hourlyPoints;
-  const peak =
-    summary.peakGuests > 0
-      ? summary.peakGuests
-      : Math.max(0, ...hourlyPoints.map((p) => p.maxGuests));
 
-  const occupiedCount = evaluation.tables.filter((t) => t.state === "occupied").length;
-  const venueStaffPosts = staffPosts.filter(
-    (p) => p.venue === venueId && p.zoneType === "staff_post"
-  );
-  const activePosts = venueStaffPosts.filter((p) => p.presentNow);
-  const activeWaiters = activePosts.filter((p) => p.role.toLowerCase().includes("офиц"));
-  const activeWaitersCount =
-    activeWaiters.length > 0 ? activeWaiters.length : activePosts.length;
-  const guestsPerWaiter =
-    activeWaitersCount > 0
-      ? Math.round((totalGuests / activeWaitersCount) * 10) / 10
-      : null;
-
-  const isEntranceCamera = Boolean(
-    activeCamera &&
-      (activeCamera.id.startsWith("entrance") ||
-        activeCamera.code.toLowerCase().includes("вход") ||
-        activeCamera.name.toLowerCase().includes("вход"))
-  );
-
-  const baselineHourly: HourlyOccupancyPoint[] =
-    heatmapRows.length > 1
-      ? hourlyPoints.map((pt) => {
-          const vals = heatmapRows
-            .map((r) => r.hours.find((h) => h.hour === pt.hour))
-            .filter((h): h is HourlyOccupancyPoint => Boolean(h && h.hasData));
-          if (vals.length === 0) return { ...pt, maxGuests: 0, avgGuests: 0, hasData: false };
-          const avgMax = Math.round(
-            (vals.reduce((s, h) => s + h.maxGuests, 0) / vals.length) * 10
-          ) / 10;
-          return { ...pt, maxGuests: avgMax, hasData: true };
-        })
-      : [];
-
-  const visibleBaselineHourly = hourFilter
-    ? baselineHourly.filter((p) => {
-        const h = Number(hourFilter);
-        return p.hour >= h && p.hour <= h + 1;
-      })
-    : baselineHourly;
-
-  const countRolePosts = (keywords: string[]) => {
-    const matching = venueStaffPosts.filter((p) =>
-      keywords.some((kw) => p.role.toLowerCase().includes(kw))
-    );
-    if (matching.length === 0) return "—";
-    const onPost = matching.filter((p) => p.presentNow).length;
-    return `${onPost} из ${matching.length}`;
-  };
-
-  const teamRows = [
+  const stats: StatItem[] = [
+    { label: "Число гостей в зале", value: totalGuests, sub: tablesRange },
     {
-      role: "Официанты",
-      onPosts: countRolePosts(["офиц", "зал"]),
-      load:
-        guestsPerWaiter !== null
-          ? `${guestsPerWaiter} гостей / сотрудника`
-          : `Норматив: ${rules.guests} гост.`,
+      label: "Средний входящий поток гостей",
+      value: avgFlow,
+      sub: "В час",
     },
     {
-      role: "Хостес",
-      onPosts: countRolePosts(["хостес", "вход"]),
-      load: "Входящий поток",
+      label: "Среднее количество гостей",
+      value: avgGuests,
+      sub: "В час",
     },
     {
-      role: "Бармен",
-      onPosts: countRolePosts(["бар"]),
-      load: "По заказам бара",
-    },
-    {
-      role: "Кухня",
-      onPosts: countRolePosts(["кухн", "повар"]),
-      load: "По рабочим постам",
+      label: "Макс. количество гостей",
+      value: maxGuests,
+      sub: "В час",
     },
   ];
 
-  function handleExport() {
-    const report = createAndDownloadReport({
-      module: "occupancy",
-      withMetrics: true,
-      withEvents: true,
-      scope: venueId,
-      period,
-      periodLabel,
-      dataDate,
-      cameraId: activeCamera?.id ?? "hall-01",
-      tables: evaluation.tables,
-      hourlyOccupancy: hourlyPoints,
-      events: allEvents,
-      reviews,
-      rules,
-    });
-    saveReport(report);
-  }
+  const loadCards = useMemo(() => {
+    const cards: KpiCardData[] = [];
+    const visit = minutesValue(summary.avgVisitSeconds);
+    if (visit !== null) {
+      cards.push({ value: visit, title: "Средняя продолжительность визита", unit: "мин." });
+    }
+    const interval = minutesValue(avgIntervalSeconds);
+    if (interval !== null) {
+      cards.push({ value: interval, title: "Средний интервал между посадками", unit: "мин." });
+    }
+    if (seatingsPerTable !== null) {
+      cards.push({
+        value: String(seatingsPerTable).replace(".", ","),
+        title: "Кол-во посадок на каждый стол за отчетный период",
+        unit: "шт.",
+      });
+    }
+    if (occupiedMinutesPerTable !== null) {
+      cards.push({
+        value: String(occupiedMinutesPerTable),
+        title: "Доля времени, когда каждый стол занят или в простое",
+        unit: "мин.",
+      });
+    }
+    return cards;
+  }, [summary.avgVisitSeconds, avgIntervalSeconds, seatingsPerTable, occupiedMinutesPerTable]);
 
   return (
     <>
-      <ModulePageHead
-        title="Загрузка зала"
-        backTo={url("occupancy", { camera: null })}
-        cameras={cameras}
-        selectedCameraId={activeCamera?.id ?? "hall-01"}
-        onSelectCamera={(camId) => setFilter("camera", camId)}
-        zoneMeta={activeCamera?.zone}
-        onExport={handleExport}
-      />
+      <MonitoringMenu active="occupancy" />
 
-      <DataFreshnessBanner
-        camera={activeCamera}
-        dataFreshness={scenario.dataFreshness}
-        qualityStatus={scenario.qualityStatus}
-        qualityIssues={scenario.qualityIssues}
-      />
+      <StatSummaryPanel title="Текущая статистика по залу" items={stats} />
 
-      <StatStrip
-        items={
-          isEntranceCamera
-            ? [
-                {
-                  label: "Вошли",
-                  value: Math.max(totalGuests, summary.totalVisits),
-                  sub: "Поток входной группы",
-                },
-                {
-                  label: "Вышли",
-                  value: summary.completedVisits,
-                  sub: "Завершённые визиты",
-                },
-                {
-                  label: "В ресторане",
-                  value: totalGuests,
-                  sub: `Занято ${occPct}% мест`,
-                  tone: occPct > 85 ? "warn" : "good",
-                },
-                {
-                  label: "Пик входящего потока",
-                  value: `${peak} гостей`,
-                  sub: "Максимум за выбранный период",
-                },
-              ]
-            : [
-                {
-                  label: "Гостей в зале",
-                  value: totalGuests,
-                  sub:
-                    standingGuests > 0
-                      ? `За столами: ${evaluation.seatedGuests} · стоящих/бар: ${standingGuests}`
-                      : `На ${formatVideoSeconds(currentTime)} ролика`,
-                },
-                {
-                  label: "Посадочных мест занято",
-                  value: `${occPct}%`,
-                  sub: `${evaluation.seatedGuests} из ${totalCap} мест`,
-                  tone: occPct >= 85 ? "warn" : "good",
-                },
-                {
-                  label: "Пиковая загрузка",
-                  value: `${peak} гостей`,
-                  sub: "Максимум за выбранный период",
-                },
-                guestsPerWaiter !== null
-                  ? {
-                      label: "Гостей на официанта",
-                      value: guestsPerWaiter,
-                      sub: `На постах: ${activeWaitersCount} · норма ${rules.guests}`,
-                      tone: guestsPerWaiter > rules.guests ? "critical" : "good",
-                    }
-                  : {
-                      label: "Текущие посадки",
-                      value: occupiedCount,
-                      sub:
-                        summary.avgVisitSeconds !== null
-                          ? `Средний визит: ${formatDurationRu(summary.avgVisitSeconds)}`
-                          : `Всего посадок: ${summary.totalVisits}`,
-                    },
-              ]
-        }
-      />
-
-      <div className="module-workspace">
+      <div className="content-columns">
         <Panel
+          className="chart-panel"
           title="Гости в течение дня"
           subtitle="Фактические наблюдения из PostgreSQL по часам"
           right={
-            <div className="panel-head-controls">
+            <label className="select-control is-compact">
+              <span className="sr-only">Интервал часов</span>
               <select
-                className="control"
-                aria-label="Интервал часов"
                 value={hourFilter}
-                onChange={(e) => setFilter("hour", e.target.value)}
+                onChange={(event) => setFilter("hour", event.target.value || null)}
+                aria-label="Интервал часов"
               >
                 <option value="">Весь день</option>
-                {hourlyPoints.map((pt) => (
-                  <option key={pt.hour} value={String(pt.hour)}>
-                    {pt.label}
+                {hourlyPoints.map((point) => (
+                  <option key={point.hour} value={String(point.hour)}>
+                    {point.label}
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
           }
           note={
-            hourlyPoints.some((p) => p.hasData)
-              ? "Отображаются зафиксированные видеоаналитикой значения за выбранный период."
+            activeHourly.length > 0
+              ? `Пики загрузки: ${peakHours.map((point) => `${point.label} (${point.maxGuests} г.)`).join(", ") || "выраженных пиков не выявлено"}.`
               : "Данных за выбранный период пока нет — запустите наблюдение камеры."
           }
         >
           <div className="panel-body">
-            <HourlyChart
-              points={visibleHourlyPoints.length ? visibleHourlyPoints : hourlyPoints}
-              baselinePoints={
-                visibleBaselineHourly.length ? visibleBaselineHourly : baselineHourly
-              }
-            />
-            <div className="legend">
+            <div className="chart-board">
+              <HourlyChart
+                points={visiblePoints.length ? visiblePoints : hourlyPoints}
+              />
+            </div>
+            <div className="chart-legend">
               <span>
                 <i className="current" />
                 Макс. гостей в час
               </span>
-              {baselineHourly.some((b) => b.hasData) ? (
-                <span>
-                  <i style={{ background: "#9aa3af" }} />
-                  Средний профиль сопоставимых дней
-                </span>
-              ) : null}
-            </div>
-            {hourFilter ? (
-              <p className="insight-line">
-                <Icon name="filter" />
-                <span>
-                  {selectedHourPoint && selectedHourPoint.hasData
-                    ? `Час ${selectedHourPoint.label}: макс. ${selectedHourPoint.maxGuests}, ср. ${selectedHourPoint.avgGuests} гостей (${selectedHourPoint.samplesCount} замеров).`
-                    : `Час ${hourFilter}:00: наблюдений не зафиксировано.`}
-                </span>
-              </p>
-            ) : null}
-            {activeHourly.length > 0 ? (
-              <div className="stack" style={{ marginTop: 12, gap: 8 }}>
-                <p className="insight-line">
-                  <Icon name="alert" />
-                  <span>
-                    <strong>Пики загрузки:</strong>{" "}
-                    {peakHours.length > 0
-                      ? peakHours.map((p) => `${p.label} (${p.maxGuests} г.)`).join(", ")
-                      : "выраженных пиков за период не выявлено"}
-                  </span>
-                </p>
-                <p className="insight-line">
-                  <Icon name="info" />
-                  <span>
-                    <strong>Провалы загрузки:</strong>{" "}
-                    {lowLoadHours.length > 0
-                      ? lowLoadHours.map((p) => `${p.label} (${p.occupancyPct}%)`).join(", ")
-                      : "интервалов с низкой загрузкой (≤25%) не зафиксировано"}
-                  </span>
-                </p>
-              </div>
-            ) : null}
-            <div style={{ marginTop: 14 }}>
-              <Link className="btn" to={url("forecast")}>
-                <Icon name="calendar" />
-                <span>План смены</span>
-              </Link>
+              <span>
+                <i className="average" />
+                Среднее гостей в час
+              </span>
             </div>
           </div>
         </Panel>
 
-        <Panel
-          title="Камера"
-          subtitle="Контроль выбранной зоны"
-          note={`Текущая секунда ролика: ${formatVideoSeconds(currentTime)}`}
-        >
-          <div className="panel-body">
-            <CameraVideoPanel
-              scenario={scenario}
-              currentTime={currentTime}
-              onTimeChange={(sec) => setVideoTime(venueId, sec)}
-            />
-          </div>
-        </Panel>
+        <CameraPanel
+          cameras={venueCameras.length ? venueCameras : cameras}
+          activeCameraId={activeCamera?.id ?? "hall-01"}
+          subtitle={tablesRange}
+          scenario={scenario}
+          currentTime={currentTime}
+          onTimeChange={(seconds) => setVideoTime(venueId, seconds)}
+          onSelectCamera={(cameraId) => setFilter("camera", cameraId)}
+        />
       </div>
 
-      <div className="two-col" style={{ marginTop: 22 }}>
-        <Panel
-          title="Загрузка по дням и часам"
-          subtitle={
-            heatmapRows.length > 0
-              ? `Фактическая занятость мест (${heatmapRows.length === 1 ? "за 1 день наблюдений" : `за ${heatmapRows.length} дн.`})`
-              : "Фактическая занятость мест по данным API"
-          }
-        >
-          <WeeklyHeatmap rows={heatmapRows} onSelectHour={(h) => setFilter("hour", h)} />
-        </Panel>
+      <KpiStrip title="Определение статуса подготовки стола" cards={loadCards} />
 
-        <Panel
-          title="Команда и нагрузка"
-          subtitle="Сопоставление активных постов с текущей нагрузкой зала"
-          note="Нагрузка на кухню и бар рассчитывается точнее после подключения POS-системы."
-        >
-          <div className="table-wrap">
-            <table className="data-table compact-table">
-              <thead>
-                <tr>
-                  <th>Должность</th>
-                  <th>На постах</th>
-                  <th>Нагрузка</th>
-                </tr>
-              </thead>
-              <tbody>
-                {teamRows.map((row) => (
-                  <tr key={row.role}>
-                    <td>
-                      <strong>{row.role}</strong>
-                    </td>
-                    <td className="num">{row.onPosts}</td>
-                    <td>{row.load}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <div className="panel-body" style={{ paddingTop: 14 }}>
-            <Link className="btn" to={url("forecast")}>
-              <Icon name="calendar" />
-              <span>Рассчитать состав смены</span>
-            </Link>
-          </div>
-        </Panel>
-      </div>
+      <AssistantEntry onClick={openAssistantModal} />
     </>
   );
 }

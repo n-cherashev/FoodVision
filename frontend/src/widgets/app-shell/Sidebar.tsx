@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
-import type { AuthUser, ModuleId, ModuleMeta } from "@/shared/api/contracts";
-import { Icon } from "@/shared/ui/Icon";
+import type { AuthUser, VenueScope } from "@/shared/api/contracts";
+import { NETWORK_NAME } from "@/shared/mocks/directory";
+import { Icon, type IconName } from "@/shared/ui/Icon";
 import { useRouter } from "@/app/router/RouterContext";
 import type { AppRoutePage } from "@/app/router/routes";
 
@@ -9,27 +10,60 @@ interface SidebarProps {
   onClose: () => void;
   user: AuthUser;
   onLogout: () => void;
-  modules: Record<ModuleId, ModuleMeta>;
   venuesCount: number;
   backendConnected: boolean;
   newEventsCount: number;
   criticalAlertsCount?: number;
+  venues: Array<{ id: string; name: string }>;
 }
+
+const NAV_MAIN: Array<{ page: AppRoutePage; label: string; icon: IconName }> = [
+  { page: "home", label: "Дашборд", icon: "dashboard" },
+  { page: "monitoring", label: "Мониторинг", icon: "camera" },
+];
+
+const NAV_SECONDARY: Array<{ page: AppRoutePage; label: string; icon: IconName }> = [
+  { page: "events", label: "События", icon: "bell" },
+  { page: "reports", label: "Отчёты", icon: "file" },
+  { page: "forecast", label: "Планирование смен", icon: "calendar" },
+];
+
+const MONITORING_SECTION: AppRoutePage[] = ["monitoring", "service", "occupancy", "staff"];
 
 export function Sidebar({
   open,
   onClose,
   user,
   onLogout,
-  modules,
   venuesCount,
   backendConnected,
   newEventsCount,
   criticalAlertsCount = 0,
+  venues,
 }: SidebarProps) {
-  const { page, url } = useRouter();
+  const { page, restaurant, url, go } = useRouter();
 
-  const navLinkClass = (target: AppRoutePage) => (page === target ? "active" : "");
+  const isActive = (target: AppRoutePage) =>
+    target === "monitoring"
+      ? MONITORING_SECTION.includes(page)
+      : page === target;
+
+  const navLink = (item: { page: AppRoutePage; label: string; icon: IconName }) => (
+    <Link
+      key={item.page}
+      className={`nav-link ${isActive(item.page) ? "active" : ""}`.trim()}
+      to={url(item.page)}
+      onClick={onClose}
+    >
+      <Icon name={item.icon} />
+      {item.label}
+      {item.page === "events" && criticalAlertsCount + newEventsCount > 0 ? (
+        <span className={`nav-count ${criticalAlertsCount > 0 ? "is-critical" : ""}`.trim()}>
+          {criticalAlertsCount > 0 ? `${criticalAlertsCount} !` : newEventsCount}
+        </span>
+      ) : null}
+    </Link>
+  );
 
   return (
     <>
@@ -41,84 +75,79 @@ export function Sidebar({
         onClick={onClose}
       />
       <aside className={`sidebar ${open ? "open" : ""}`}>
-        <Link className="brand" to={url("home")} onClick={onClose}>
-          <Icon name="mark" className="brand-mark" />
-          Restovision
+        <Link className="sidebar-brand" to={url("home")} onClick={onClose}>
+          <Icon name="mark" />
+          <span>Restovision</span>
         </Link>
 
-        <div className="workspace-label">
-          <span className="workspace-icon">Л</span>
-          <div>
-            <strong>Листва</strong>
-            <small>Сеть ресторанов · {venuesCount} точки</small>
+        <div className="sidebar-rule" />
+
+        <div className="sidebar-workspace">
+          <div className="sidebar-workspace-head">
+            <span className="sidebar-workspace-icon">Л</span>
+            <div>
+              <strong>{NETWORK_NAME}</strong>
+              <small>Ресторан · {venuesCount} точки</small>
+            </div>
           </div>
+          <label className="sidebar-venue-pill">
+            <Icon name="location" />
+            <span className="sr-only">Выбрать ресторан</span>
+            <select
+              className="sidebar-venue-select"
+              value={restaurant}
+              onChange={(event) =>
+                go(page, { restaurant: event.target.value as VenueScope, camera: null }, true)
+              }
+            >
+              <option value="all">Вся сеть</option>
+              {venues.map((venue) => (
+                <option key={venue.id} value={venue.id}>
+                  {venue.name}
+                </option>
+              ))}
+            </select>
+            <Icon name="down" />
+          </label>
         </div>
 
-        <nav className="nav" aria-label="Основная навигация">
-          <Link className={navLinkClass("home")} to={url("home")} onClick={onClose}>
-            <Icon name="dashboard" />
-            Мониторинг
-          </Link>
-          {(Object.entries(modules) as [ModuleId, ModuleMeta][]).map(([key, mod]) => (
-            <Link key={key} className={navLinkClass(key)} to={url(key)} onClick={onClose}>
-              <Icon name={mod.icon} />
-              {mod.name}
-            </Link>
-          ))}
-          <Link className={navLinkClass("staff")} to={url("staff")} onClick={onClose}>
-            <Icon name="staff" />
-            Работа персонала
-          </Link>
+        <div className="sidebar-rule" />
+
+        <nav className="sidebar-nav" aria-label="Основная навигация">
+          {NAV_MAIN.map(navLink)}
         </nav>
 
-        <div className="nav-divider" />
+        <div className="sidebar-rule" />
 
-        <nav className="nav" aria-label="Аналитика и управление">
-          <Link className={navLinkClass("events")} to={url("events")} onClick={onClose}>
-            <Icon name="bell" />
-            События
-            <span className={`count ${criticalAlertsCount > 0 ? "is-critical" : ""}`}>
-              {criticalAlertsCount > 0 ? `${criticalAlertsCount} !` : newEventsCount}
-            </span>
-          </Link>
-          <Link className={navLinkClass("reports")} to={url("reports")} onClick={onClose}>
-            <Icon name="file" />
-            Отчёты
-          </Link>
-          <Link className={navLinkClass("forecast")} to={url("forecast")} onClick={onClose}>
-            <Icon name="calendar" />
-            Планирование смен
-          </Link>
+        <nav className="sidebar-nav" aria-label="Аналитика и управление">
+          {NAV_SECONDARY.map(navLink)}
         </nav>
 
-        <div className="sidebar-bottom">
-          <nav className="nav">
-            <Link className={navLinkClass("settings")} to={url("settings")} onClick={onClose}>
-              <Icon name="settings" />
-              Настройки
-            </Link>
-          </nav>
+        <div className="sidebar-spacer" />
 
-          <div className="system-health">
-            <Icon name="shield" />
-            {backendConnected ? "API и CV · подключено" : "Подключение к API…"}
-          </div>
+        <nav className="sidebar-nav" aria-label="Настройки">
+          {navLink({ page: "settings", label: "Настройки", icon: "settings" })}
+        </nav>
 
-          <div className="profile">
-            <span className="avatar">{user.initials}</span>
-            <div>
-              <strong>{user.name}</strong>
-              <small>{user.roleTitle}</small>
-            </div>
-            <button
-              type="button"
-              onClick={onLogout}
-              title="Выйти из аккаунта"
-              aria-label="Выйти из аккаунта"
-            >
-              <Icon name="logout" />
-            </button>
+        <div className="sidebar-environment" title={backendConnected ? "Backend подключён" : "Демонстрационные данные"}>
+          <Icon name="shield" />
+          <span>{backendConnected ? "Рабочая среда" : "Демонстрационная среда"}</span>
+        </div>
+
+        <div className="sidebar-profile">
+          <span className="sidebar-avatar">{user.initials}</span>
+          <div>
+            <strong>{user.name}</strong>
+            <small>{user.roleTitle}</small>
           </div>
+          <button
+            type="button"
+            onClick={onLogout}
+            title="Выйти из аккаунта"
+            aria-label="Выйти из аккаунта"
+          >
+            <Icon name="logout" />
+          </button>
         </div>
       </aside>
     </>

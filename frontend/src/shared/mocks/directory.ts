@@ -8,6 +8,8 @@ import type {
   VenueScope,
 } from "@/shared/api/contracts";
 
+export const NETWORK_NAME = "Листва";
+
 export const AUTH_PRESETS: AuthUser[] = [
   {
     id: "u-koval",

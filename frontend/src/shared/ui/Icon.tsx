@@ -34,7 +34,9 @@ export type IconName =
   | "list"
   | "info"
   | "logout"
-  | "play";
+  | "play"
+  | "up"
+  | "trending";
 
 const ICON_PATHS: Record<IconName, string> = {
   dashboard: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
@@ -75,6 +77,8 @@ const ICON_PATHS: Record<IconName, string> = {
   info: "M12 11v6m0-10h.01M22 12A10 10 0 1 1 2 12a10 10 0 0 1 20 0",
   logout: "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4m7 14 5-5-5-5m5 5H9",
   play: "M6 4l14 8-14 8z",
+  up: "M12 19V5m-6 6 6-6 6 6",
+  trending: "M3 17l6-6 4 4 8-8m0 0h-6m6 0v6",
 };
 
 interface IconProps {
