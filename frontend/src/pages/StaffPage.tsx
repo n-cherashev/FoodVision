@@ -1,6 +1,5 @@
 import { useState } from "react";
 import type { StaffPostSummary, VenueId } from "@/shared/api/contracts";
-import { AssistantEntry } from "@/shared/ui/AssistantEntry";
 import { Badge } from "@/shared/ui/Badge";
 import { KpiStrip, type KpiCardData } from "@/shared/ui/KpiStrip";
 import { Panel } from "@/shared/ui/Panel";
@@ -31,7 +30,6 @@ export function StaffPage() {
     reviews,
     rules,
     openEventModal,
-    openAssistantModal,
   } = useAppData();
 
   const [roleFilter, setRoleFilter] = useState("staff_post");
@@ -340,8 +338,6 @@ export function StaffPage() {
         onSelectEvent={(eventId) => openEventModal(eventId)}
         onClose={() => setSelectedPostKey(null)}
       />
-
-      <AssistantEntry onClick={openAssistantModal} />
     </>
   );
 }

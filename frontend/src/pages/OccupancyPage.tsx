@@ -1,6 +1,5 @@
 import { useMemo } from "react";
 import type { VenueId } from "@/shared/api/contracts";
-import { AssistantEntry } from "@/shared/ui/AssistantEntry";
 import { KpiStrip, type KpiCardData } from "@/shared/ui/KpiStrip";
 import { Panel } from "@/shared/ui/Panel";
 import { StatSummaryPanel, type StatItem } from "@/shared/ui/StatCard";
@@ -26,7 +25,6 @@ export function OccupancyPage() {
     videoTimes,
     setVideoTime,
     rules,
-    openAssistantModal,
   } = useAppData();
 
   const venueId: VenueId = restaurant === "pok" ? "pok" : "pat";
@@ -224,8 +222,6 @@ export function OccupancyPage() {
       </div>
 
       <KpiStrip title="Определение статуса подготовки стола" cards={loadCards} />
-
-      <AssistantEntry onClick={openAssistantModal} />
     </>
   );
 }

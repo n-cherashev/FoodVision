@@ -1,7 +1,6 @@
 import { Link } from "react-router-dom";
 import { getVenueName } from "@/shared/mocks/directory";
 import { Icon } from "@/shared/ui/Icon";
-import { AssistantEntry } from "@/shared/ui/AssistantEntry";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 import { CameraPreviewThumb } from "@/widgets/camera-video/CameraPreviewThumb";
@@ -18,7 +17,7 @@ function seatsLabel(count: number): string {
 
 export function MonitoringCamerasPage() {
   const { restaurant, url } = useRouter();
-  const { cameras, allTables, scenariosByVenue, openAssistantModal } = useAppData();
+  const { cameras, allTables, scenariosByVenue } = useAppData();
 
   const visibleCameras = cameras.filter(
     (camera) =>
@@ -98,8 +97,6 @@ export function MonitoringCamerasPage() {
           );
         })}
       </div>
-
-      <AssistantEntry onClick={openAssistantModal} />
     </>
   );
 }

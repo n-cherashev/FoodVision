@@ -1,7 +1,6 @@
 import { useMemo } from "react";
 import type { OperationalEvent, VenueId } from "@/shared/api/contracts";
 import { filterOperationalEvents } from "@/entities/event/model";
-import { AssistantEntry } from "@/shared/ui/AssistantEntry";
 import { KpiStrip, type KpiCardData } from "@/shared/ui/KpiStrip";
 import { Panel } from "@/shared/ui/Panel";
 import { StatSummaryPanel, type StatItem } from "@/shared/ui/StatCard";
@@ -39,7 +38,6 @@ export function ServicePage() {
     allEvents,
     openTableModal,
     openEventModal,
-    openAssistantModal,
   } = useAppData();
 
   const venueId: VenueId = restaurant === "pok" ? "pok" : "pat";
@@ -246,8 +244,6 @@ export function ServicePage() {
           </div>
         </section>
       </div>
-
-      <AssistantEntry onClick={openAssistantModal} />
     </>
   );
 }
