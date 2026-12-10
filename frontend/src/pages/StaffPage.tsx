@@ -1,246 +1,226 @@
 import { useState } from "react";
-import { Link } from "react-router-dom";
 import type { StaffPostSummary, VenueId } from "@/shared/api/contracts";
-import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
-import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
 import { Badge } from "@/shared/ui/Badge";
-import { DataFreshnessBanner } from "@/shared/ui/DataFreshnessBanner";
-import { Icon } from "@/shared/ui/Icon";
+import { KpiStrip, type KpiCardData } from "@/shared/ui/KpiStrip";
 import { Panel } from "@/shared/ui/Panel";
-import { StatStrip } from "@/shared/ui/StatCard";
-import { ModulePageHead } from "@/widgets/app-shell/ModulePageHead";
-import { CameraVideoPanel } from "@/widgets/camera-video/CameraVideoPanel";
+import { StatSummaryPanel, type StatItem } from "@/shared/ui/StatCard";
+import { CameraPanel } from "@/widgets/camera-video/CameraPanel";
 import { StaffPostDrawer } from "@/widgets/drawers/StaffPostDrawer";
 import { EventList } from "@/widgets/events-list/EventList";
+import { MonitoringMenu } from "@/widgets/app-shell/MonitoringMenu";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 
 const STAFF_EVENT_TYPES = new Set(["Пост персонала", "Перерыв", "Телефон на посту"]);
 
+function minutes(seconds: number): string {
+  return String(Math.round(seconds / 60));
+}
+
 export function StaffPage() {
-  const { restaurant, period, periodLabel, dataDate, params, url, setFilter } = useRouter();
+  const { restaurant, params, setFilter } = useRouter();
   const {
     staffPosts,
     allEvents,
-    allTables,
     cameras,
     scenariosByVenue,
     videoTimes,
     setVideoTime,
-    hourlyOccupancyByVenue,
+    summaryByVenue,
     reviews,
     rules,
     openEventModal,
-    openZoneEditor,
-    saveReport,
   } = useAppData();
 
-  const [roleFilter, setRoleFilter] = useState("");
+  const [roleFilter, setRoleFilter] = useState("staff_post");
   const [selectedPostKey, setSelectedPostKey] = useState<string | null>(null);
 
   const venueId: VenueId = restaurant === "pok" ? "pok" : "pat";
-  const activeCamera =
-    cameras.find((c) => c.id === params.get("camera") && c.venueId === venueId) ??
-    cameras.find((c) => c.id === params.get("camera")) ??
-    cameras.find((c) => c.venueId === venueId) ??
-    cameras[0];
-
-  const activeVenueId: VenueId = activeCamera?.venueId ?? venueId;
-  const scenario = scenariosByVenue[activeVenueId];
-  const currentTime = videoTimes[activeVenueId];
+  const scenario = scenariosByVenue[venueId];
+  const currentTime = videoTimes[venueId];
+  const summary = summaryByVenue[venueId];
   const evaluation = scenario.evaluateAt(currentTime, rules);
 
-  const staticVenueStaffPosts = staffPosts.filter((p) => p.venue === activeVenueId);
-  const venueStaffPosts =
+  const venueCameras = cameras.filter((camera) => camera.venueId === venueId);
+  const activeCamera =
+    venueCameras.find((camera) => camera.id === params.get("camera")) ?? venueCameras[0] ?? cameras[0];
+
+  const staticPosts = staffPosts.filter((post) => post.venue === venueId);
+  const venuePosts =
     scenario.cameraStatus !== "running" && evaluation.staffPosts && evaluation.staffPosts.length > 0
       ? evaluation.staffPosts
-      : staticVenueStaffPosts;
-  const staffOnlyPosts = venueStaffPosts.filter((p) => p.zoneType === "staff_post");
-  const restZones = venueStaffPosts.filter((p) => p.zoneType === "rest_zone");
-  const avgPresencePct = staffOnlyPosts.length
-    ? Math.round(
-        staffOnlyPosts.reduce((s, p) => s + p.presencePct, 0) / staffOnlyPosts.length
-      )
-    : 0;
-  const totalAbsentSec = staffOnlyPosts.reduce((s, p) => s + p.absentSeconds, 0);
-  const totalBreakSec = restZones.reduce((s, p) => s + p.presentSeconds, 0);
-  const totalPhoneIncidents = staffOnlyPosts.reduce((s, p) => s + p.phoneIncidents, 0);
+      : staticPosts;
 
-  const uniqueRoles = Array.from(new Set(venueStaffPosts.map((p) => p.role).filter(Boolean)));
-  const filteredPosts = venueStaffPosts.filter((p) => {
-    if (roleFilter === "staff_post") return p.zoneType === "staff_post";
-    if (roleFilter === "rest_zone") return p.zoneType === "rest_zone";
-    if (roleFilter) return p.role === roleFilter;
+  const workPosts = venuePosts.filter((post) => post.zoneType === "staff_post");
+  const restZones = venuePosts.filter((post) => post.zoneType === "rest_zone");
+
+  const staffInHall = workPosts.filter((post) => post.presentNow).length;
+  const staffInRest = restZones.filter((post) => post.presentNow).length;
+  const breakSeconds = restZones.reduce((sum, post) => sum + post.presentSeconds, 0);
+  const absentSeconds = workPosts.reduce((sum, post) => sum + post.absentSeconds, 0);
+  const presenceSeconds = workPosts.reduce((sum, post) => sum + post.presentSeconds, 0);
+  const exitsCount = workPosts.reduce((sum, post) => sum + post.incidentsCount, 0);
+  const avgPresencePct = workPosts.length
+    ? Math.round(workPosts.reduce((sum, post) => sum + post.presencePct, 0) / workPosts.length)
+    : 0;
+
+  const phoneSeconds = workPosts.reduce((sum, post) => sum + post.phoneSeconds, 0);
+  const phoneEpisodes = workPosts.reduce((sum, post) => sum + post.phoneIncidents, 0);
+  const avgPhoneSeconds = phoneEpisodes > 0 ? phoneSeconds / phoneEpisodes : 0;
+  const phoneShare =
+    presenceSeconds + phoneSeconds > 0
+      ? Math.round((phoneSeconds / (presenceSeconds + phoneSeconds)) * 100)
+      : 0;
+
+  const staffEvents = allEvents.filter(
+    (event) => STAFF_EVENT_TYPES.has(event.type) && event.venue === venueId
+  );
+  const confirmedEvents = staffEvents.filter(
+    (event) => reviews[event.id]?.status === "confirmed"
+  ).length;
+  const confirmedShare = staffEvents.length
+    ? Math.round((confirmedEvents / staffEvents.length) * 100)
+    : 0;
+  const qualityActions = summary.totalApproaches + summary.completedVisits;
+
+  const uniqueRoles = Array.from(new Set(venuePosts.map((post) => post.role).filter(Boolean)));
+  const filteredPosts = venuePosts.filter((post) => {
+    if (roleFilter === "staff_post") return post.zoneType === "staff_post";
+    if (roleFilter === "rest_zone") return post.zoneType === "rest_zone";
+    if (roleFilter) return post.role === roleFilter;
     return true;
   });
 
-  const staffEvents = allEvents.filter(
-    (e) => STAFF_EVENT_TYPES.has(e.type) && e.venue === activeVenueId
-  );
-
   const selectedPost: StaffPostSummary | null =
-    venueStaffPosts.find((p) => `${p.sessionId}:${p.zoneName}` === selectedPostKey) ?? null;
+    venuePosts.find((post) => `${post.sessionId}:${post.zoneName}` === selectedPostKey) ?? null;
 
   const selectedPostEvents = selectedPost
     ? staffEvents.filter(
-        (ev) =>
-          ev.subject.toLowerCase().includes(selectedPost.zoneName.toLowerCase()) ||
-          ev.description.toLowerCase().includes(selectedPost.zoneName.toLowerCase())
+        (event) =>
+          event.subject.toLowerCase().includes(selectedPost.zoneName.toLowerCase()) ||
+          event.description.toLowerCase().includes(selectedPost.zoneName.toLowerCase())
       )
     : [];
 
-  function handleExport() {
-    const report = createAndDownloadReport({
-      module: "service",
-      withMetrics: true,
-      withEvents: true,
-      scope: activeVenueId,
-      period,
-      periodLabel,
-      dataDate,
-      cameraId: activeCamera?.id ?? null,
-      tables: allTables,
-      hourlyOccupancy: hourlyOccupancyByVenue[activeVenueId] ?? [],
-      events: staffEvents,
-      reviews,
-      rules,
-    });
-    saveReport(report);
-  }
+  const stats: StatItem[] = [
+    {
+      label: "Число работников в зале",
+      value: staffInHall,
+      sub: "Все рабочие зоны",
+    },
+    {
+      label: "Число работников в зоне отдыха",
+      value: staffInRest,
+      sub: "Все зоны отдыха",
+    },
+    {
+      label: "Длительность перерывов",
+      value: minutes(breakSeconds),
+      sub: "В совокупности минут за смену",
+    },
+    {
+      label: "Отсутствие на посту",
+      value: minutes(absentSeconds),
+      sub: "В совокупности минут за смену",
+      tone: absentSeconds / 60 > rules.off ? "critical" : "",
+    },
+  ];
 
-  function renderTimeline(post: StaffPostSummary) {
-    if (post.zoneType === "rest_zone") {
-      const limitSec = Math.max(60, rules.break * 60);
-      const excessSec = Math.max(0, post.presentSeconds - limitSec);
-      const withinSec = Math.min(post.presentSeconds, limitSec);
-      const total = Math.max(limitSec, post.presentSeconds);
-      const breakPct = Math.round((withinSec / total) * 100);
-      const excessPct = Math.round((excessSec / total) * 100);
-      const freePct = Math.max(0, 100 - breakPct - excessPct);
-      return (
-        <div>
-          <div className="staff-timeline" title={`Отдых: ${formatDurationRu(post.presentSeconds)}`}>
-            {breakPct > 0 ? <span className="break" style={{ width: `${breakPct}%` }} /> : null}
-            {excessPct > 0 ? <span className="off" style={{ width: `${excessPct}%` }} /> : null}
-            {freePct > 0 ? (
-              <span style={{ width: `${freePct}%`, background: "#edf0f3" }} />
-            ) : null}
-          </div>
-          <div className="timeline-hours">
-            <span>Перерыв: {formatDurationRu(post.presentSeconds)}</span>
-            <span>норма {rules.break} м</span>
-          </div>
-        </div>
-      );
-    }
+  const presenceCards: KpiCardData[] = [
+    {
+      value: String(avgPresencePct),
+      title: "Cоответствие норматива по количеству людей в зоне",
+      unit: "%",
+    },
+    {
+      value: String(exitsCount),
+      title: "Количество уходов из зоны",
+      unit: "шт.",
+    },
+    {
+      value: minutes(presenceSeconds),
+      title: "Время нахождения сотрудников в согласованных рабочих зонах",
+      unit: "мин.",
+    },
+  ];
 
-    const totalSec = Math.max(1, post.presentSeconds + post.absentSeconds);
-    const workPct =
-      post.presentSeconds + post.absentSeconds > 0
-        ? Math.round((post.presentSeconds / totalSec) * 100)
-        : post.presencePct;
-    const offPct = Math.max(0, 100 - workPct);
-    const breakShare = Math.min(offPct, Math.round(offPct * 0.4));
-    const excessShare = Math.max(0, offPct - breakShare);
+  const phoneCards: KpiCardData[] = [
+    {
+      value: minutes(phoneSeconds),
+      title: "Суммарная длительность за отчетный период",
+      unit: "мин.",
+    },
+    ...(avgPhoneSeconds !== null
+      ? [
+          {
+            value: (Math.round((avgPhoneSeconds / 60) * 10) / 10).toFixed(1).replace(".", ","),
+            title: "Средняя длительность за отчетный период",
+            unit: "мин.",
+          },
+        ]
+      : []),
+    {
+      value: String(phoneEpisodes),
+      title: "Количество эпизодов использования телефона",
+      unit: "шт.",
+    },
+    ...(phoneShare !== null
+      ? [
+          {
+            value: String(phoneShare),
+            title: "Доля эпизодов использования в рабочем времени",
+            unit: "%",
+          },
+        ]
+      : []),
+  ];
 
-    return (
-      <div>
-        <div
-          className="staff-timeline"
-          title={`На посту: ${post.presencePct}% · Отсутствие: ${formatDurationRu(post.absentSeconds)}`}
-        >
-          {workPct > 0 ? <span style={{ width: `${workPct}%` }} /> : null}
-          {breakShare > 0 ? <span className="break" style={{ width: `${breakShare}%` }} /> : null}
-          {excessShare > 0 ? <span className="off" style={{ width: `${excessShare}%` }} /> : null}
-        </div>
-        <div className="timeline-hours">
-          <span>{post.presencePct}% на посту</span>
-          <span>простой {formatDurationRu(post.absentSeconds)}</span>
-        </div>
-      </div>
-    );
-  }
+  const actionCards: KpiCardData[] = [
+    ...(confirmedShare !== null
+      ? [
+          {
+            value: String(confirmedShare),
+            title: "Доля действий с подтверждённым отклонением от стандарта",
+            unit: "%",
+          },
+        ]
+      : []),
+    {
+      value: String(qualityActions),
+      title: "Количество качественных действий: подходы, подачи блюд, уборки",
+      unit: "шт.",
+    },
+  ];
 
   return (
     <>
-      <ModulePageHead
-        title="Работа персонала"
-        backTo={url("staff", { camera: null })}
-        cameras={cameras}
-        selectedCameraId={activeCamera?.id ?? "hall-01"}
-        onSelectCamera={(camId) => setFilter("camera", camId)}
-        zoneMeta={`Постов: ${staffOnlyPosts.length} · Зон отдыха: ${restZones.length}`}
-        extra={
-          activeCamera ? (
-            <button
-              type="button"
-              className="btn"
-              onClick={() => openZoneEditor(activeCamera.venueId, activeCamera.id)}
-            >
-              <Icon name="camera" />
-              <span>Разметить посты</span>
-            </button>
-          ) : null
-        }
-        onExport={handleExport}
-      />
+      <MonitoringMenu active="staff" />
 
-      <DataFreshnessBanner
-        camera={activeCamera}
-        dataFreshness={scenario.dataFreshness}
-        qualityStatus={scenario.qualityStatus}
-        qualityIssues={scenario.qualityIssues}
-      />
+      <StatSummaryPanel title="Текущая статистика по персоналу" items={stats} />
 
-      <StatStrip
-        items={[
-          {
-            label: "Рабочих постов",
-            value: staffOnlyPosts.length,
-            sub: `На месте сейчас: ${staffOnlyPosts.filter((p) => p.presentNow).length}`,
-          },
-          {
-            label: "Присутствие на постах",
-            value: staffOnlyPosts.length ? `${avgPresencePct}%` : "—",
-            sub: `Простой постов: ${formatDurationRu(totalAbsentSec)} (лимит ${rules.off} мин)`,
-            tone: staffOnlyPosts.length && avgPresencePct < 70 ? "warn" : "good",
-          },
-          {
-            label: "Перерывы (зоны отдыха)",
-            value: formatDurationRu(totalBreakSec),
-            sub: `Зон отдыха: ${restZones.length} · норматив ${rules.break} мин`,
-          },
-          {
-            label: "Эпизоды телефона",
-            value: totalPhoneIncidents,
-            sub: `Только на стационарных постах (порог ${rules.phone} мин)`,
-            tone: totalPhoneIncidents > 0 ? "critical" : "good",
-          },
-        ]}
-      />
-
-      <div className="module-workspace">
+      <div className="content-columns">
         <Panel
+          className="staff-panel"
           title="Сводка по постам и ролям"
-          subtitle="Без персональной идентификации и биометрии (152-ФЗ / 572-ФЗ)"
+          subtitle="Фактические наблюдения из PostgreSQL по часам"
           right={
-            <div className="panel-head-controls">
+            <label className="select-control is-compact">
+              <span className="sr-only">Фильтр по посту или роли</span>
               <select
-                className="control"
-                aria-label="Фильтр по посту или роли"
                 value={roleFilter}
-                onChange={(e) => setRoleFilter(e.target.value)}
+                onChange={(event) => setRoleFilter(event.target.value)}
+                aria-label="Фильтр по посту или роли"
               >
-                <option value="">Все посты и роли</option>
                 <option value="staff_post">Только рабочие посты</option>
                 <option value="rest_zone">Только зоны отдыха</option>
+                <option value="">Все посты и роли</option>
                 {uniqueRoles.map((role) => (
                   <option key={role} value={role}>
                     {role}
                   </option>
                 ))}
               </select>
-            </div>
+            </label>
           }
           note="Нажмите на строку поста, чтобы открыть детали, видеоэпизод и сводку по смене."
         >
@@ -251,14 +231,14 @@ export function StaffPage() {
                   <th>Зона / Пост</th>
                   <th>Роль</th>
                   <th>Статус</th>
-                  <th>Присутствие в течение смены</th>
+                  <th>Присутствие</th>
                   <th>Телефон</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredPosts.length > 0 ? (
-                  filteredPosts.map((p) => {
-                    const key = `${p.sessionId}:${p.zoneName}`;
+                  filteredPosts.map((post) => {
+                    const key = `${post.sessionId}:${post.zoneName}`;
                     return (
                       <tr
                         key={key}
@@ -266,100 +246,86 @@ export function StaffPage() {
                         onClick={() => setSelectedPostKey(key)}
                       >
                         <td>
-                          <strong>{p.zoneName}</strong>
+                          <strong>{post.zoneName}</strong>
                           <div className="small muted">
-                            {p.zoneType === "rest_zone" ? "Зона отдыха" : "Рабочий пост"}
+                            {post.zoneType === "rest_zone" ? "Зона отдыха" : "Рабочий пост"}
                           </div>
                         </td>
-                        <td>{p.role}</td>
+                        <td>{post.role}</td>
                         <td>
-                          {p.zoneType === "rest_zone" ? (
-                            <Badge color={p.presentNow ? "amber" : "green"}>
-                              {p.presentNow ? "Перерыв" : "Свободна"}
+                          {post.zoneType === "rest_zone" ? (
+                            <Badge color={post.presentNow ? "amber" : "green"}>
+                              {post.presentNow ? "Перерыв" : "Свободна"}
                             </Badge>
                           ) : (
-                            <Badge color={p.presentNow ? "green" : "red"}>
-                              {p.presentNow ? "На посту" : "Пустует"}
+                            <Badge color={post.presentNow ? "green" : "red"}>
+                              {post.presentNow ? "На посту" : "Пустует"}
                             </Badge>
                           )}
                         </td>
-                        <td>{renderTimeline(p)}</td>
+                        <td className="num">{post.presencePct}%</td>
                         <td className="num">
-                          {p.zoneType === "staff_post"
-                            ? p.phoneIncidents > 0
-                              ? `${p.phoneIncidents} эп. (${formatDurationRu(p.phoneSeconds)})`
-                              : formatDurationRu(p.phoneSeconds)
-                            : "—"}
+                          {post.zoneType === "staff_post" ? minutes(post.phoneSeconds) + " мин" : "—"}
                         </td>
                       </tr>
                     );
                   })
                 ) : (
                   <tr>
-                    <td colSpan={5}>
-                      Рабочие посты и зоны отдыха ещё не размечены.{" "}
-                      {activeCamera ? (
-                        <button
-                          type="button"
-                          className="text-link"
-                          onClick={() =>
-                            openZoneEditor(activeCamera.venueId, activeCamera.id)
-                          }
-                        >
-                          Открыть редактор зон
-                        </button>
-                      ) : (
-                        <Link className="text-link" to={url("settings")}>
-                          Перейти в настройки
-                        </Link>
-                      )}
-                    </td>
+                    <td colSpan={5}>Рабочие посты и зоны отдыха ещё не размечены.</td>
                   </tr>
                 )}
               </tbody>
             </table>
           </div>
-          <div className="staff-timeline-legend">
-            <span>
-              <i />
-              Рабочая зона
-            </span>
-            <span>
-              <i className="break" />
-              Перерыв
-            </span>
-            <span>
-              <i className="off" />
-              Превышение
-            </span>
-          </div>
         </Panel>
 
-        <Panel
-          title="Камера"
-          subtitle="Посты персонала и зоны отдыха"
-          note={`Текущая секунда ролика: ${formatVideoSeconds(currentTime)}`}
-        >
-          <div className="panel-body">
-            <CameraVideoPanel
-              scenario={scenario}
-              currentTime={currentTime}
-              onTimeChange={(sec) => setVideoTime(activeVenueId, sec)}
-            />
-          </div>
-        </Panel>
+        <CameraPanel
+          cameras={venueCameras.length ? venueCameras : cameras}
+          activeCameraId={activeCamera?.id ?? "hall-01"}
+          subtitle={activeCamera?.zone}
+          scenario={scenario}
+          currentTime={currentTime}
+          onTimeChange={(seconds) => setVideoTime(venueId, seconds)}
+          onSelectCamera={(cameraId) => setFilter("camera", cameraId)}
+        />
       </div>
 
-      <div style={{ marginTop: 22 }}>
+      <KpiStrip
+        title="Контроль наличия персонала в рабочих зонах/зонах отдыха"
+        cards={presenceCards}
+      />
+
+      <KpiStrip title="Фиксация использования телефона сотрудниками" cards={phoneCards} />
+
+      <div className="content-columns is-aside">
         <Panel
-          title="Эпизоды по постам и телефону"
+          className="events-panel"
+          title="Подтвержденные эпизоды нарушений"
           subtitle="Нажмите на событие, чтобы просмотреть сохранённый видеоклип и детали"
         >
           <EventList
-            events={staffEvents}
-            onSelectEvent={(ev) => openEventModal(ev.id)}
+            events={staffEvents.slice(0, 2)}
+            onSelectEvent={(event) => openEventModal(event.id)}
           />
         </Panel>
+
+        <section className="side-panel">
+          <h2 className="is-two-lines">Идентификация действий работников по ролям</h2>
+          <div className="kpi-row is-stacked">
+            {actionCards.map((card) => (
+              <div className="kpi-card" key={card.title}>
+                <div className="kpi-value-box num">{card.value}</div>
+                <div className="kpi-body">
+                  <p className="kpi-title">{card.title}</p>
+                  <div className="kpi-chips">
+                    {card.unit ? <span className="kpi-chip is-unit">{card.unit}</span> : null}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
 
       <StaffPostDrawer
@@ -368,7 +334,7 @@ export function StaffPage() {
         currentTime={currentTime}
         rules={rules}
         relatedEvents={selectedPostEvents.length > 0 ? selectedPostEvents : staffEvents}
-        onTimeChange={(sec) => setVideoTime(activeVenueId, sec)}
+        onTimeChange={(seconds) => setVideoTime(venueId, seconds)}
         onSelectEvent={(eventId) => openEventModal(eventId)}
         onClose={() => setSelectedPostKey(null)}
       />

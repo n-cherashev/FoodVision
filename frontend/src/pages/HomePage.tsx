@@ -118,7 +118,7 @@ export function HomePage() {
       />
 
       <div className="module-grid">
-        <Link className="module-card" to={url("tables")}>
+        <Link className="module-card" to={url("service")}>
           <div className="module-top">
             <span className="module-icon">
               <Icon name="table" />

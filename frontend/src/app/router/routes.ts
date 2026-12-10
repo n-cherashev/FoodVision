@@ -1,9 +1,11 @@
-import type { ModuleId, PeriodPreset, VenueScope } from "@/shared/api/contracts";
+import type { PeriodPreset, VenueScope } from "@/shared/api/contracts";
 import { formatShortDate } from "@/shared/lib/format";
 
 export type AppRoutePage =
   | "home"
-  | ModuleId
+  | "monitoring"
+  | "service"
+  | "occupancy"
   | "staff"
   | "events"
   | "reports"
@@ -12,10 +14,10 @@ export type AppRoutePage =
 
 export const ROUTE_PATHS: Record<AppRoutePage, string> = {
   home: "/home",
-  tables: "/tables",
-  service: "/service",
-  occupancy: "/occupancy",
-  staff: "/staff",
+  monitoring: "/monitoring",
+  service: "/monitoring/service",
+  occupancy: "/monitoring/occupancy",
+  staff: "/monitoring/staff",
   events: "/events",
   reports: "/reports",
   forecast: "/forecast",
@@ -23,8 +25,8 @@ export const ROUTE_PATHS: Record<AppRoutePage, string> = {
 };
 
 export const PAGE_TITLES: Record<AppRoutePage, string> = {
-  home: "Мониторинг",
-  tables: "Статус столов",
+  home: "Дашборд",
+  monitoring: "Мониторинг",
   service: "Обслуживание гостей",
   occupancy: "Загрузка зала",
   staff: "Работа персонала",
@@ -34,9 +36,22 @@ export const PAGE_TITLES: Record<AppRoutePage, string> = {
   settings: "Настройки",
 };
 
+/** Pages that belong to the "Мониторинг" section and share its tab menu. */
+export const MONITORING_PAGES: AppRoutePage[] = ["service", "occupancy", "staff"];
+
+/** Legacy flat routes kept for old links; they redirect to the monitoring section. */
+export const LEGACY_ROUTE_REDIRECTS: Record<string, AppRoutePage> = {
+  "/tables": "service",
+  "/service": "service",
+  "/occupancy": "occupancy",
+  "/staff": "staff",
+};
+
 export function resolvePageFromPathname(pathname: string): AppRoutePage {
-  const clean = pathname.replace(/^\//, "");
-  if (clean in ROUTE_PATHS) return clean as AppRoutePage;
+  const clean = pathname.replace(/\/+$/, "") || "/";
+  for (const [page, path] of Object.entries(ROUTE_PATHS) as [AppRoutePage, string][]) {
+    if (path === clean) return page;
+  }
   return "home";
 }
 

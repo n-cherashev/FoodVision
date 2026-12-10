@@ -36,20 +36,22 @@ export function EventList({
         <button
           key={ev.id}
           type="button"
-          className="event-row"
+          className="event-card"
           onClick={() => onSelectEvent(ev)}
         >
-          <time className="event-time">{ev.time}</time>
-          <span className={`event-icon ${ev.color}`}>
-            <Icon name={ev.icon} />
-          </span>
-          <span className="event-info">
-            <span className="event-title">{ev.title}</span>
-            <span className="event-meta">
-              {getVenueName(ev.venue)} · {ev.subject}
+          <span className="event-card-main">
+            <time className="event-time">{ev.time}</time>
+            <span className={`event-icon ${ev.color}`}>
+              <Icon name={ev.icon} />
+            </span>
+            <span className="event-info">
+              <span className="event-title">{ev.title}</span>
+              <span className="event-meta">
+                {getVenueName(ev.venue)} · {ev.subject}
+              </span>
             </span>
           </span>
-          <Icon name="chevron" />
+          <Icon name="chevron" className="event-chevron" />
         </button>
       ))}
     </div>

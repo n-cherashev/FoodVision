@@ -1,41 +1,80 @@
 import { Link } from "react-router-dom";
-import type { Venue } from "@/shared/api/contracts";
 import { Icon } from "@/shared/ui/Icon";
 import { useAppData } from "@/app/providers/DataProvider";
-import { PAGE_TITLES } from "@/app/router/routes";
+import { PAGE_TITLES, type AppRoutePage } from "@/app/router/routes";
 import { useRouter } from "@/app/router/RouterContext";
+import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
+import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 
 interface TopbarProps {
-  venues: Venue[];
   hasNewEvents: boolean;
   criticalAlertsCount?: number;
   onOpenMenu: () => void;
   onOpenPeriod: () => void;
 }
 
+interface Crumb {
+  label: string;
+  page?: AppRoutePage;
+}
+
+function buildCrumbs(page: AppRoutePage): Crumb[] {
+  if (page === "monitoring") {
+    return [{ label: "Платформа", page: "home" }, { label: PAGE_TITLES.monitoring }];
+  }
+  if (page === "service" || page === "occupancy" || page === "staff") {
+    return [
+      { label: "Платформа", page: "home" },
+      { label: PAGE_TITLES.monitoring, page: "monitoring" },
+      { label: PAGE_TITLES[page] },
+    ];
+  }
+  return [{ label: "Платформа", page: "home" }, { label: PAGE_TITLES[page] }];
+}
+
 export function Topbar({
-  venues,
   hasNewEvents,
   criticalAlertsCount = 0,
   onOpenMenu,
   onOpenPeriod,
 }: TopbarProps) {
-  const { page, restaurant, period, url, go } = useRouter();
-  const { backendConnected, staticMode, wsConnected, soundMuted, toggleSoundMuted } = useAppData();
+  const { page, restaurant, period, periodLabel, dataDate, url } = useRouter();
+  const {
+    allTables,
+    allEvents,
+    hourlyOccupancyByVenue,
+    reviews,
+    rules,
+    saveReport,
+  } = useAppData();
 
-  const periodBtnLabel =
-    period === "today"
-      ? "Сегодня (неделя)"
-      : period === "tomorrow"
-        ? "Завтра (неделя)"
-        : period === "yesterday"
-          ? "Вчера (неделя)"
-          : period === "week"
-            ? "7 дней"
-            : "Период";
+  const crumbs = buildCrumbs(page);
+  const isCamerasPage = page === "monitoring";
+
+  const periodLabelShort =
+    period === "today" ? "Сегодня" : period === "week" ? "7 дней" : "Период";
+
+  function handleExport() {
+    const report = createAndDownloadReport({
+      module: "all",
+      withMetrics: true,
+      withEvents: true,
+      scope: restaurant,
+      period,
+      periodLabel,
+      dataDate,
+      cameraId: null,
+      tables: allTables,
+      hourlyOccupancy: aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant),
+      events: allEvents,
+      reviews,
+      rules,
+    });
+    saveReport(report);
+  }
 
   return (
-    <header className="topbar">
+    <header className={`topbar ${isCamerasPage ? "is-tall" : ""}`.trim()}>
       <button
         type="button"
         className="btn ghost icon-only mobile-menu"
@@ -45,41 +84,29 @@ export function Topbar({
         <Icon name="menu" />
       </button>
 
-      <div className="breadcrumbs">
-        <Link to={url("home")}>Платформа</Link>
-        <Icon name="chevron" />
-        <strong>{PAGE_TITLES[page]}</strong>
-      </div>
+      <nav className="crumbs" aria-label="Хлебные крошки">
+        {crumbs.map((crumb, index) => {
+          const isLast = index === crumbs.length - 1;
+          return (
+            <span className="crumb" key={`${crumb.label}-${index}`}>
+              {index > 0 ? <Icon name="chevron" className="crumb-sep" /> : null}
+              {crumb.page && !isLast ? (
+                <Link to={url(crumb.page)}>{crumb.label}</Link>
+              ) : (
+                <span className={isLast ? "crumb-current" : "crumb-muted"}>{crumb.label}</span>
+              )}
+            </span>
+          );
+        })}
+      </nav>
 
       <div className="top-actions">
-        <span className="badge demo-label">
-          {backendConnected
-            ? wsConnected
-              ? "Live · WS + CV"
-              : "Live · Backend + CV"
-            : staticMode
-              ? "Демо · Статические данные CV"
-              : "Подключение к backend…"}
-        </span>
-
-        <label className="venue-field">
-          <Icon name="location" />
-          <span className="sr-only">Выбрать ресторан</span>
-          <select
-            className="venue-select"
-            value={restaurant}
-            onChange={(e) => go(page, { restaurant: e.target.value, camera: null })}
-          >
-            <option value="all">Вся сеть · {venues.length} ресторана</option>
-            {venues.map((v) => (
-              <option key={v.id} value={v.id}>
-                {v.name}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <span className="top-separator" />
+        {isCamerasPage ? (
+          <button type="button" className="btn ghost top-export" onClick={handleExport}>
+            <Icon name="download" />
+            <span>Выгрузить Excel</span>
+          </button>
+        ) : null}
 
         <button
           type="button"
@@ -88,16 +115,7 @@ export function Topbar({
           onClick={onOpenPeriod}
         >
           <Icon name="calendar" />
-          <span>{periodBtnLabel}</span>
-        </button>
-
-        <button
-          type="button"
-          className="btn ghost small-btn"
-          title={soundMuted ? "Включить звук алертов" : "Выключить звук алертов"}
-          onClick={toggleSoundMuted}
-        >
-          {soundMuted ? "Звук выкл." : "Звук вкл."}
+          <span>{periodLabelShort}</span>
         </button>
 
         <Link

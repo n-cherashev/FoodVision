@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Navigate, Outlet } from "react-router-dom";
-import { Icon } from "@/shared/ui/Icon";
 import { useAppData } from "@/app/providers/DataProvider";
+import { Icon } from "@/shared/ui/Icon";
 import { useRouter } from "@/app/router/RouterContext";
 import { Sidebar } from "@/widgets/app-shell/Sidebar";
 import { Topbar } from "@/widgets/app-shell/Topbar";
@@ -79,7 +79,7 @@ export function AppLayout() {
         onClose={() => setMenuOpen(false)}
         user={user}
         onLogout={logout}
-        modules={modules}
+        venues={venues}
         venuesCount={venues.length}
         backendConnected={backendConnected}
         newEventsCount={newEventsCount}
@@ -87,7 +87,6 @@ export function AppLayout() {
       />
 
       <Topbar
-        venues={venues}
         hasNewEvents={newEventsCount > 0}
         criticalAlertsCount={criticalAlertsCount}
         onOpenMenu={() => setMenuOpen((prev) => !prev)}
@@ -103,7 +102,12 @@ export function AppLayout() {
         <Outlet />
       </main>
 
-      <button type="button" className="ai-launcher" onClick={openAssistantModal}>
+      <button
+        type="button"
+        className="ai-launcher"
+        aria-label="ИИ-помощник"
+        onClick={openAssistantModal}
+      >
         <Icon name="spark" />
         <span>ИИ-помощник</span>
       </button>

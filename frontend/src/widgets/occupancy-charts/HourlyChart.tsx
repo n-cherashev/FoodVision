@@ -65,7 +65,7 @@ export function HourlyChart({
       role="img"
       aria-label={forecast ? "Прогноз гостей по часам" : "Количество гостей по часам"}
     >
-      {[0, 0.5, 1].map((k) => {
+      {[0, 0.25, 0.5, 0.75, 1].map((k) => {
         const y = height - 30 - k * (height - 55);
         return (
           <g key={k}>
@@ -103,7 +103,7 @@ export function HourlyChart({
       ) : null}
       {coords.map((c, i) => (
         <g key={c.point.hour}>
-          {i % 2 === 0 || i === coords.length - 1 ? (
+          {i % 2 === 0 ? (
             <text x={c.x} y={193} textAnchor="middle">
               {c.point.hour}:00
             </text>

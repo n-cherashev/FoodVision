@@ -1,24 +1,35 @@
-import type { VenueId } from "@/shared/api/contracts";
+import { useMemo } from "react";
+import type { OperationalEvent, VenueId } from "@/shared/api/contracts";
 import { filterOperationalEvents } from "@/entities/event/model";
-import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
-import { formatDurationRu, formatVideoSeconds } from "@/shared/lib/format";
-import { Badge } from "@/shared/ui/Badge";
-import { DataFreshnessBanner } from "@/shared/ui/DataFreshnessBanner";
+import { KpiStrip, type KpiCardData } from "@/shared/ui/KpiStrip";
 import { Panel } from "@/shared/ui/Panel";
-import { StatStrip } from "@/shared/ui/StatCard";
-import { ModulePageHead } from "@/widgets/app-shell/ModulePageHead";
-import { CameraVideoPanel } from "@/widgets/camera-video/CameraVideoPanel";
+import { StatSummaryPanel, type StatItem } from "@/shared/ui/StatCard";
+import { CameraPanel } from "@/widgets/camera-video/CameraPanel";
 import { EventList } from "@/widgets/events-list/EventList";
+import { FloorPlanPanel, resolveFloorState, type FloorTableState } from "@/widgets/floor-plan/FloorPlanPanel";
+import { MonitoringMenu } from "@/widgets/app-shell/MonitoringMenu";
 import { useAppData } from "@/app/providers/DataProvider";
 import { useRouter } from "@/app/router/RouterContext";
 
+function minutesLabel(seconds: number | null): string | null {
+  if (seconds === null || !Number.isFinite(seconds)) return null;
+  return (Math.round((seconds / 60) * 10) / 10).toFixed(1).replace(".", ",");
+}
+
+function formatHms(seconds: number): string {
+  const total = Math.max(0, Math.round(seconds));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const rest = total % 60;
+  return [hours, minutes, rest].map((value) => String(value).padStart(2, "0")).join(":");
+}
+
 export function ServicePage() {
-  const { restaurant, period, periodLabel, dataDate, params, url, setFilter } =
-    useRouter();
+  const { restaurant, params, setFilter } = useRouter();
   const {
     cameras,
     scenariosByVenue,
-    hourlyOccupancyByVenue,
+    sessionsByVenue,
     summaryByVenue,
     videoTimes,
     setVideoTime,
@@ -26,328 +37,212 @@ export function ServicePage() {
     reviews,
     allEvents,
     openTableModal,
-    saveReport,
     openEventModal,
   } = useAppData();
 
   const venueId: VenueId = restaurant === "pok" ? "pok" : "pat";
   const scenario = scenariosByVenue[venueId];
   const currentTime = videoTimes[venueId];
-  const evaluation = scenario.evaluateAt(currentTime, rules);
   const summary = summaryByVenue[venueId];
+  const evaluation = scenario.evaluateAt(currentTime, rules);
+
+  const venueCameras = cameras.filter((camera) => camera.venueId === venueId);
+  const activeCamera =
+    venueCameras.find((camera) => camera.id === params.get("camera")) ?? venueCameras[0] ?? cameras[0];
 
   const stageFilter = params.get("stage") ?? "";
   const onlyDelays = params.get("delays") === "1";
-  const activeCamera =
-    cameras.find((c) => c.id === params.get("camera") && c.venueId === venueId) ??
-    cameras.find((c) => c.id === params.get("camera")) ??
-    cameras.find((c) => c.venueId === venueId) ??
-    cameras[0];
+  const viewMode = params.get("view") === "list" ? "list" : "map";
+  const stateFilter = (params.get("state") ?? "") as FloorTableState | "";
 
-  let occupiedTables = evaluation.tables.filter((t) => t.state === "occupied");
-  if (onlyDelays) {
-    occupiedTables = occupiedTables.filter((t) => {
-      if (stageFilter === "approach") return (t.approachMinutes ?? 0) > rules.approach;
-      if (stageFilter === "food") return t.foodMinutes > rules.food;
-      if (stageFilter === "bill") return t.billMinutes > rules.bill;
-      return (t.approachMinutes ?? 0) > rules.approach || t.waitingSeconds > rules.approach * 60;
-    });
-  }
+  const states = evaluation.tables.map((table) => resolveFloorState(table));
+  const occupiedCount = states.filter((state) => state === "occupied" || state === "awaiting").length;
+  const awaitingCount = states.filter((state) => state === "awaiting").length;
+  const readyCount = states.filter((state) => state === "ready").length;
+  const dirtyCount = states.filter((state) => state === "dirty").length;
+  const guestsSeated = evaluation.seatedGuests;
 
-  const serviceEvents = filterOperationalEvents(allEvents, reviews, {
+  const dirtyOverrun = useMemo(() => {
+    const dirtyTables = evaluation.tables.filter((table) => resolveFloorState(table) === "dirty");
+    if (!dirtyTables.length) return null;
+    const worst = Math.max(...dirtyTables.map((table) => table.elapsedMinutes));
+    const overrunSeconds = Math.max(0, worst - rules.clean) * 60;
+    return overrunSeconds;
+  }, [evaluation.tables, rules.clean]);
+
+  const cleaningSeconds = useMemo(() => {
+    const samples = (sessionsByVenue[venueId] ?? [])
+      .map((session) => session.cleaningDurationSeconds)
+      .filter((value): value is number => value !== null);
+    if (!samples.length) return { avg: summary.avgCleaningSeconds, overrunShare: null as number | null };
+    const avg = samples.reduce((sum, value) => sum + value, 0) / samples.length;
+    const overruns = samples.filter((value) => value > rules.clean * 60).length;
+    return { avg, overrunShare: Math.round((overruns / samples.length) * 100) };
+  }, [sessionsByVenue, venueId, summary.avgCleaningSeconds, rules.clean]);
+
+  const firstContactOverrunShare = useMemo(() => {
+    const sessions = (sessionsByVenue[venueId] ?? []).filter(
+      (session) => session.firstContactAt !== null
+    );
+    if (!sessions.length) return null;
+    const overruns = sessions.filter(
+      (session) =>
+        session.firstContactAt !== null &&
+        session.firstContactAt - session.startedAt > rules.approach * 60
+    ).length;
+    return Math.round((overruns / sessions.length) * 100);
+  }, [sessionsByVenue, venueId, rules.approach]);
+
+  const serviceEvents: OperationalEvent[] = filterOperationalEvents(allEvents, reviews, {
     module: "service",
     venue: venueId,
     camera: activeCamera?.id ?? null,
-  }).filter((ev) => {
-    if (stageFilter === "approach" && ev.key !== "approach") return false;
-    if (stageFilter === "clean" && ev.key !== "clean") return false;
-    if (onlyDelays && ev.color !== "red" && ev.actual <= ev.norm) return false;
-    return true;
-  });
+  })
+    .filter((event) => {
+      if (stageFilter === "approach" && event.key !== "approach") return false;
+      if (stageFilter === "clean" && event.key !== "clean") return false;
+      if (onlyDelays && event.color !== "red" && event.actual <= event.norm) return false;
+      return true;
+    })
+    .slice(0, 2);
 
-  const avgApproachMinutes =
-    summary.avgFirstContactSeconds !== null
-      ? Math.round((summary.avgFirstContactSeconds / 60) * 10) / 10
-      : null;
-  const avgCleaningMinutes =
-    summary.avgCleaningSeconds !== null
-      ? Math.round((summary.avgCleaningSeconds / 60) * 10) / 10
-      : null;
-  const avgVisitMinutes =
-    summary.avgVisitSeconds !== null
-      ? Math.round((summary.avgVisitSeconds / 60) * 10) / 10
-      : null;
-
-  function handleExport() {
-    const report = createAndDownloadReport({
-      module: "service",
-      withMetrics: true,
-      withEvents: true,
-      scope: venueId,
-      period,
-      periodLabel,
-      dataDate,
-      cameraId: activeCamera?.id ?? "hall-01",
-      tables: evaluation.tables,
-      hourlyOccupancy: hourlyOccupancyByVenue[venueId] ?? [],
-      events: allEvents,
-      reviews,
-      rules,
-    });
-    saveReport(report);
-  }
-
-  const stageRows: Array<{
-    label: string;
-    valueSeconds: number | null;
-    normMinutes: number | null;
-    scaleMinutes: number;
-  }> = [
+  const stats: StatItem[] = [
     {
-      label: "Посадка → первый подход",
-      valueSeconds: summary.avgFirstContactSeconds,
-      normMinutes: rules.approach,
-      scaleMinutes: Math.max(5, rules.approach * 2),
+      label: "Занято",
+      value: `${occupiedCount} из ${evaluation.tables.length}`,
+      sub: `Гостей в зале: ${guestsSeated}`,
+      tone: "",
     },
     {
-      label: "Длительность визита",
-      valueSeconds: summary.avgVisitSeconds,
-      normMinutes: null,
-      scaleMinutes: 60,
+      label: "Готовы к посадке",
+      value: readyCount,
+      sub: "Можно принимать гостей",
+      tone: "good",
     },
     {
-      label: "Длительность уборки",
-      valueSeconds: summary.avgCleaningSeconds,
-      normMinutes: rules.clean,
-      scaleMinutes: Math.max(10, rules.clean * 2),
+      label: "Нужна уборка",
+      value: dirtyCount,
+      sub:
+        dirtyOverrun !== null && dirtyOverrun > 0
+          ? `Превышение норматива ${formatHms(dirtyOverrun)}`
+          : "В пределах норматива",
+      tone: dirtyOverrun !== null && dirtyOverrun > 0 ? "critical" : "good",
+    },
+    {
+      label: "Ожидает первого подхода",
+      value: awaitingCount,
+      sub: awaitingCount > 0 ? "Гости ждут официанта" : "Новых гостей пока нет",
+      tone: awaitingCount > 0 ? "critical" : "",
     },
   ];
 
-  if (summary.hasPosData) {
-    stageRows.push(
-      {
-        label: "Заказ → первое блюдо (POS)",
-        valueSeconds: summary.avgOrderToFoodSeconds,
-        normMinutes: rules.food,
-        scaleMinutes: 30,
-      },
-      {
-        label: "Запрос счёта → расчёт (POS)",
-        valueSeconds: summary.avgBillToCloseSeconds,
-        normMinutes: rules.bill,
-        scaleMinutes: 15,
-      }
-    );
+  const prepCards = useMemo(() => {
+    const cards: KpiCardData[] = [];
+    const avg = minutesLabel(cleaningSeconds.avg);
+    if (avg !== null) {
+      cards.push({
+        value: avg,
+        title: "Средняя продолжительность подготовки стола",
+        unit: "мин.",
+      });
+    }
+    if (cleaningSeconds.overrunShare !== null) {
+      cards.push({
+        value: String(cleaningSeconds.overrunShare),
+        title: "Доля подготовок с превышением норматива",
+        unit: "%",
+      });
+    }
+    return cards;
+  }, [cleaningSeconds]);
+
+  const serviceCards = useMemo(() => {
+    const cards: KpiCardData[] = [];
+    const approach = minutesLabel(summary.avgFirstContactSeconds);
+    if (approach !== null) {
+      cards.push({
+        value: approach,
+        title: "Среднее время от посадки гостей до первого подхода официанта",
+        unit: "мин.",
+      });
+    }
+    if (firstContactOverrunShare !== null) {
+      cards.push({
+        value: String(firstContactOverrunShare),
+        title: "Превышение норматива ожидания первого подхода официанта",
+        unit: "%",
+      });
+    }
+    return cards;
+  }, [summary.avgFirstContactSeconds, firstContactOverrunShare]);
+
+  function handleChangeStatus(status: string) {
+    setFilter("state", status || null);
   }
 
   return (
     <>
-      <ModulePageHead
-        title="Обслуживание гостей"
-        backTo={url("service", { camera: null })}
-        cameras={cameras}
-        selectedCameraId={activeCamera?.id ?? "hall-01"}
-        onSelectCamera={(camId) => setFilter("camera", camId)}
-        zoneMeta={activeCamera?.zone}
-        onExport={handleExport}
-      />
+      <MonitoringMenu active="service" />
 
-      <DataFreshnessBanner
-        camera={activeCamera}
-        dataFreshness={scenario.dataFreshness}
-        qualityStatus={scenario.qualityStatus}
-        qualityIssues={scenario.qualityIssues}
-      />
+      <StatSummaryPanel title="Текущая статистика по столам" items={stats} />
 
-      <StatStrip
-        items={[
-          {
-            label: "До первого подхода",
-            value: formatDurationRu(summary.avgFirstContactSeconds),
-            sub: `Норматив — ${rules.approach} мин`,
-            tone:
-              avgApproachMinutes !== null && avgApproachMinutes > rules.approach
-                ? "critical"
-                : "good",
-          },
-          {
-            label: "Средняя длительность визита",
-            value: formatDurationRu(summary.avgVisitSeconds),
-            sub: `Завершённых визитов: ${summary.completedVisits}`,
-          },
-          {
-            label: "Подходов персонала",
-            value: summary.totalApproaches,
-            sub: `Всего посадок: ${summary.totalVisits} · нарушений SLA: ${summary.slaViolationsCount}`,
-            tone: summary.slaViolationsCount > 0 ? "critical" : "good",
-          },
-          {
-            label: "Посадок в работе",
-            value: occupiedTables.length,
-            sub: "Занято на текущей секунде",
-          },
-        ]}
-      />
+      <div className="content-columns">
+        <FloorPlanPanel
+          tables={evaluation.tables}
+          statusFilter={stateFilter}
+          viewMode={viewMode}
+          rules={rules}
+          currentTime={currentTime}
+          onChangeStatus={handleChangeStatus}
+          onChangeView={(mode) => setFilter("view", mode === "list" ? "list" : null)}
+          onOpenTable={(table) => openTableModal(table.venue, table.id)}
+        />
 
-      <div className="module-workspace">
-        <Panel
-          title="Время по этапам"
-          subtitle="Средние фактические значения из БД по видеоаналитике"
-          note={
-            summary.hasPosData
-              ? "Этапы заказа и расчёта получены из модуля заказов (POS)."
-              : "Модуль POS-заказов не содержит записей для этой сессии — отображаются только этапы CV-аналитики."
+        <CameraPanel
+          cameras={venueCameras.length ? venueCameras : cameras}
+          activeCameraId={activeCamera?.id ?? "hall-01"}
+          subtitle={
+            evaluation.tables.length
+              ? `Столы ${evaluation.tables[0].code} – ${evaluation.tables[evaluation.tables.length - 1].code}`
+              : activeCamera?.zone
           }
-        >
-          <div className="stage-bars">
-            {stageRows.map((row) => {
-              const mins =
-                row.valueSeconds !== null ? row.valueSeconds / 60 : null;
-              const isLate =
-                mins !== null && row.normMinutes !== null && mins > row.normMinutes;
-              return (
-                <div className="stage-row" key={row.label}>
-                  <div className="spread small">
-                    <span>{row.label}</span>
-                    <strong>{formatDurationRu(row.valueSeconds)}</strong>
-                  </div>
-                  <div className="bar">
-                    {mins !== null ? (
-                      <span
-                        className={isLate ? "late" : ""}
-                        style={{
-                          width: `${Math.min(100, Math.max(2, (mins / row.scaleMinutes) * 100))}%`,
-                        }}
-                      />
-                    ) : null}
-                    {row.normMinutes !== null ? (
-                      <i
-                        className="threshold"
-                        style={{
-                          left: `${Math.min(100, (row.normMinutes / row.scaleMinutes) * 100)}%`,
-                        }}
-                        title={`Норматив ${row.normMinutes} мин`}
-                      />
-                    ) : null}
-                  </div>
-                  <small className="muted">
-                    {row.normMinutes !== null
-                      ? `Норматив — ${row.normMinutes} мин`
-                      : avgVisitMinutes !== null
-                        ? `Среднее — ${String(avgVisitMinutes).replace(".", ",")} мин`
-                        : "По завершённым сессиям"}
-                  </small>
-                </div>
-              );
-            })}
-          </div>
-        </Panel>
-
-        <Panel
-          title="Камера"
-          subtitle="Проверка эпизодов обслуживания"
-          note={`Текущая секунда ролика: ${formatVideoSeconds(currentTime)}`}
-        >
-          <div className="panel-body">
-            <CameraVideoPanel
-              scenario={scenario}
-              currentTime={currentTime}
-              onTimeChange={(sec) => setVideoTime(venueId, sec)}
-            />
-          </div>
-        </Panel>
+          scenario={scenario}
+          currentTime={currentTime}
+          onTimeChange={(seconds) => setVideoTime(venueId, seconds)}
+          onSelectCamera={(cameraId) => setFilter("camera", cameraId)}
+        />
       </div>
 
-      <div style={{ marginTop: 22 }}>
-        <Panel
-          title="Текущие посадки"
-          subtitle="Занятые столы в реальном времени"
-          right={
-            <div className="panel-head-controls">
-              <select
-                className="control"
-                aria-label="Этап обслуживания"
-                value={stageFilter}
-                onChange={(e) => setFilter("stage", e.target.value)}
-              >
-                <option value="">Все этапы</option>
-                <option value="approach">Первый подход</option>
-                <option value="clean">Уборка</option>
-              </select>
-              <label className="row small" style={{ gap: 8 }}>
-                <input
-                  type="checkbox"
-                  checked={onlyDelays}
-                  onChange={(e) => setFilter("delays", e.target.checked ? "1" : null)}
-                />
-                Только задержки
-              </label>
-            </div>
-          }
-        >
-          <div className="table-wrap">
-            <table className="data-table compact-table">
-              <thead>
-                <tr>
-                  <th>Стол</th>
-                  <th>Гостей</th>
-                  <th>Первый подход</th>
-                  <th>Подходов</th>
-                  <th>Ожидание</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {occupiedTables.length ? (
-                  occupiedTables.map((t) => (
-                    <tr key={t.code}>
-                      <td>
-                        <strong>{t.code}</strong>
-                      </td>
-                      <td>
-                        {t.guests} / {t.capacity}
-                      </td>
-                      <td>
-                        {t.firstContactSeconds !== null ? (
-                          <Badge color="green">{formatDurationRu(t.firstContactSeconds)}</Badge>
-                        ) : (
-                          <Badge color="amber">Ожидает подхода</Badge>
-                        )}
-                      </td>
-                      <td>{t.staffVisitsCount}</td>
-                      <td>{formatDurationRu(t.waitingSeconds)}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="text-link"
-                          onClick={() => openTableModal(t.venue, t.id)}
-                        >
-                          История
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan={6}>Сейчас занятых столов нет.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
-      </div>
+      <KpiStrip title="Определение статуса подготовки стола" cards={prepCards} />
 
-      <div style={{ marginTop: 22 }}>
+      <div className="content-columns is-aside">
         <Panel
-          title="События обслуживания"
-          subtitle="Посадки, ожидание первого подхода и контакты с гостями"
+          className="events-panel"
+          title="События по столам"
+          subtitle="Уборка и подготовка к посадке"
         >
           <EventList
             events={serviceEvents}
-            onSelectEvent={(ev) => openEventModal(ev.id)}
+            onSelectEvent={(event) => openEventModal(event.id)}
           />
         </Panel>
+
+        <section className="side-panel">
+          <h2>Обслуживание столов</h2>
+          <div className="kpi-row is-stacked">
+            {serviceCards.map((card) => (
+              <div className="kpi-card" key={card.title}>
+                <div className="kpi-value-box num">{card.value}</div>
+                <div className="kpi-body">
+                  <p className="kpi-title">{card.title}</p>
+                  <div className="kpi-chips">
+                    {card.unit ? <span className="kpi-chip is-unit">{card.unit}</span> : null}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       </div>
     </>
   );
