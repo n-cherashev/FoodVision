@@ -534,7 +534,44 @@ export async function fetchShiftForecast(params: {
   if (IS_STATIC_MODE) {
     const staticData = await loadStaticPlatformData();
     const base = staticData.forecasts?.[params.restaurant] ?? staticData.forecasts?.all;
-    if (base) return computeStaticForecast(base, params);
+    if (base) {
+      const venueIds: VenueId[] = params.restaurant === "all" ? ["pat", "pok"] : [params.restaurant];
+      const hourlyByVenue: Partial<Record<VenueId, HourlyOccupancyPoint[]>> = {};
+      for (const venueId of venueIds) {
+        const venue = staticData.overview.venues.find((item) => item.id === venueId);
+        const timeline = staticData.timelines?.[venueId] ?? [];
+        if (!venue || timeline.length === 0) continue;
+        const capacity = venue.zones
+          .filter((zone) => (zone.zoneType ?? "table") === "table")
+          .reduce((sum, zone) => sum + zone.capacity, 0);
+        hourlyByVenue[venueId] = buildLoopedWeekFromTimeline(
+          timeline,
+          capacity,
+          params.date,
+          params.date
+        ).hourlyOccupancy;
+      }
+      const dateHours = aggregateHourlyOccupancy(hourlyByVenue, params.restaurant);
+      const forecastBase = dateHours.length > 0
+        ? {
+            ...base,
+            hours: base.hours.map((hour) => {
+              const point = dateHours.find((item) => item.hour === hour.hour);
+              return point
+                ? {
+                    ...hour,
+                    expectedAvgGuests: point.avgGuests,
+                    expectedPeakGuests: point.maxGuests,
+                    expectedOccupancyPct: point.occupancyPct,
+                    hasData: point.hasData,
+                  }
+                : hour;
+            }),
+            peakGuests: Math.max(...dateHours.map((hour) => hour.maxGuests)),
+          }
+        : base;
+      return computeStaticForecast(forecastBase, params);
+    }
     throw new Error("Статический прогноз не найден");
   }
   const qs = new URLSearchParams({
@@ -1056,7 +1093,8 @@ export function aggregateHourlyOccupancy(
 export function buildLoopedWeekFromTimeline(
   timeline: StaticTimelinePoint[],
   totalCapacity: number,
-  endDateIso?: string | null
+  endDateIso?: string | null,
+  startDateIso?: string | null
 ): {
   hourlyOccupancy: HourlyOccupancyPoint[];
   heatmap: DailyHourlyRow[];
@@ -1070,9 +1108,12 @@ export function buildLoopedWeekFromTimeline(
   const byHourAgg = new Map<number, { sumAvg: number; maxGuests: number; cnt: number }>();
   const heatmap: DailyHourlyRow[] = [];
 
-  for (let offsetDay = 0; offsetDay <= 6; offsetDay++) {
-    const d = new Date(endDate);
-    d.setDate(d.getDate() - offsetDay);
+  const startDate = startDateIso ? new Date(`${startDateIso}T12:00:00`) : new Date(endDate);
+  const firstDate = startDate.getTime() <= endDate.getTime() ? startDate : endDate;
+  const dayCount = Math.max(1, Math.floor((endDate.getTime() - firstDate.getTime()) / 86400000) + 1);
+  for (let offsetDay = 0; offsetDay < dayCount; offsetDay++) {
+    const d = new Date(firstDate);
+    d.setDate(d.getDate() + offsetDay);
     const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
     const dayLabel = `${ruDays[d.getDay()]} · ${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}`;
     const daySeed = Math.floor(d.getTime() / 86400000);
@@ -1139,7 +1180,8 @@ export function mapOverviewToFrontendState(
   rules: RulesConfig,
   timelines?: Partial<Record<VenueId, StaticTimelinePoint[]>>,
   staticMode = false,
-  anchorEndDate?: string | null
+  anchorEndDate?: string | null,
+  anchorStartDate?: string | null
 ): {
   venues: Venue[];
   cameras: Camera[];
@@ -1207,7 +1249,8 @@ export function mapOverviewToFrontendState(
       const projected = buildLoopedWeekFromTimeline(
         venueTimeline,
         totalSeatsVenue,
-        anchorEndDate ?? overview.periodRange?.to
+        anchorEndDate ?? overview.periodRange?.to,
+        anchorStartDate ?? overview.periodRange?.from
       );
       hourlyOccupancyByVenue[v.id] = projected.hourlyOccupancy;
       heatmapByVenue[v.id] = projected.heatmap;
@@ -1216,10 +1259,18 @@ export function mapOverviewToFrontendState(
       heatmapByVenue[v.id] = v.dailyHourlyHeatmap ?? [];
     }
     const baseSummary = v.metricsSummary ?? EMPTY_SUMMARY;
+    const periodDays = staticMode && anchorStartDate && anchorEndDate
+      ? Math.max(1, Math.floor((new Date(`${anchorEndDate}T12:00:00`).getTime() - new Date(`${anchorStartDate}T12:00:00`).getTime()) / 86400000) + 1)
+      : 1;
+    const scalePeriodCount = (value: number) => Math.round(value * periodDays);
     const hourlyMax = Math.max(0, ...hourlyOccupancyByVenue[v.id].map((h) => h.maxGuests));
     summaryByVenue[v.id] = {
       ...baseSummary,
-      peakGuests: Math.max(baseSummary.peakGuests, hourlyMax),
+      totalVisits: staticMode ? scalePeriodCount(baseSummary.totalVisits) : baseSummary.totalVisits,
+      completedVisits: staticMode ? scalePeriodCount(baseSummary.completedVisits) : baseSummary.completedVisits,
+      totalApproaches: staticMode ? scalePeriodCount(baseSummary.totalApproaches) : baseSummary.totalApproaches,
+      slaViolationsCount: staticMode ? scalePeriodCount(baseSummary.slaViolationsCount) : baseSummary.slaViolationsCount,
+      peakGuests: staticMode ? hourlyMax : Math.max(baseSummary.peakGuests, hourlyMax),
     };
     sessionsByVenue[v.id] = v.occupancySessions ?? [];
 
@@ -1356,6 +1407,8 @@ export function mapOverviewToFrontendState(
 
     const livePosts = isLive ? (v.camera.latestStatus?.staff_posts ?? []) : [];
     const livePostMap = new Map(livePosts.map((p) => [p.zoneName, p]));
+    const snapshotPosts = !isLive ? (venueTimeline[venueTimeline.length - 1]?.staff_posts ?? []) : [];
+    const snapshotPostMap = new Map(snapshotPosts.map((p) => [p.zoneName, p]));
     const dbPosts = v.staffPosts ?? [];
     const dbPostMap = new Map(dbPosts.map((p) => [p.zoneName, p]));
     const postZones = v.zones.filter(
@@ -1365,8 +1418,9 @@ export function mapOverviewToFrontendState(
     for (const pz of postZones) {
       seenPostNames.add(pz.name);
       const lp = livePostMap.get(pz.name);
+      const tp = snapshotPostMap.get(pz.name);
       const dp = dbPostMap.get(pz.name);
-      const src = lp ?? dp;
+      const src = lp ?? tp ?? dp;
       staffPosts.push({
         venue: v.id,
         sessionId: v.camera.sessionId,
@@ -1425,19 +1479,30 @@ export function mapOverviewToFrontendState(
       };
     });
 
-    visibleEvents.forEach((rawEvt, idx) => {
-      const ev = scenarioEvents[idx];
+    const datesForEvents: string[] = [];
+    if (staticMode && anchorStartDate && anchorEndDate) {
+      const start = new Date(`${anchorStartDate}T12:00:00`);
+      const end = new Date(`${anchorEndDate}T12:00:00`);
+      for (const date = new Date(start); date <= end; date.setDate(date.getDate() + 1)) {
+        datesForEvents.push(`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`);
+      }
+    }
+    const periodEvents = staticMode && datesForEvents.length > 0
+      ? datesForEvents.flatMap((date) => visibleEvents.map((event, eventIndex) => ({ event, date, eventIndex })))
+      : visibleEvents.map((event, eventIndex) => ({ event, date: null as string | null, eventIndex }));
+    periodEvents.forEach(({ event: rawEvt, date, eventIndex }) => {
+      const ev = scenarioEvents[eventIndex];
       const normRaw = rules[ev.normKey];
       const normValue =
         ev.unit === "сек" && (ev.normKey === "approach" || ev.normKey === "clean")
           ? normRaw * 60
           : normRaw;
       const eventDateLabel =
-        staticMode && anchorEndDate
-          ? new Date(`${anchorEndDate}T12:00:00`).toLocaleDateString("ru-RU")
+        date
+          ? new Date(`${date}T12:00:00`).toLocaleDateString("ru-RU")
           : new Date(rawEvt.timestamp).toLocaleDateString("ru-RU");
       allEvents.push({
-        id: ev.id,
+        id: date && date !== rawEvt.timestamp.slice(0, 10) ? `${ev.id}:${date}` : ev.id,
         key: ev.normKey,
         time: ev.timeLabel,
         date: eventDateLabel,

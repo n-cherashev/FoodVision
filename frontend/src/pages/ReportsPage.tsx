@@ -80,7 +80,10 @@ export function ReportsPage() {
     }
     if (reportPeriod === "custom") {
       const end = anchorDate || params.get("to") || nowIso;
-      return { from: isoShift(end, -6), to: end };
+      const selectedFrom = params.get("from");
+      const selectedTo = params.get("to");
+      const from = selectedFrom && selectedTo === end ? selectedFrom : isoShift(end, -6);
+      return from <= end ? { from, to: end } : { from: end, to: from };
     }
     return { from: isoShift(nowIso, -6), to: nowIso };
   }, [anchorDate, params, reportPeriod]);
