@@ -50,6 +50,7 @@ import {
 } from "@/shared/api/backendClient";
 import { mockDataSource } from "@/shared/api/mockDataSource";
 import { getScopeVenueIds } from "@/shared/mocks/directory";
+import { getPeriodDateRange } from "@/app/router/routes";
 import { useRouter } from "@/app/router/RouterContext";
 
 export type ActiveModal =
@@ -59,6 +60,13 @@ export type ActiveModal =
   | { type: "period" }
   | { type: "assistant" }
   | null;
+
+function getInclusiveDayCount(from: string, to: string): number {
+  const start = new Date(`${from}T12:00:00`).getTime();
+  const end = new Date(`${to}T12:00:00`).getTime();
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return 1;
+  return Math.max(1, Math.floor(Math.abs(end - start) / 86400000) + 1);
+}
 
 interface DataContextValue {
   dataSource: AnalyticsDataSource;
@@ -172,6 +180,7 @@ export function DataProvider({
   const { restaurant, period, dataDate, params, go, page } = useRouter();
   const fromParam = params.get("from");
   const toParam = params.get("to");
+  const { from: periodStartDate } = getPeriodDateRange(params);
 
   const [user, setUser] = useState<AuthUser | null>(() => dataSource.getStoredSession());
   const [rules, setRules] = useState<RulesConfig>(() => dataSource.getDefaultRules());
@@ -202,6 +211,7 @@ export function DataProvider({
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const knownCriticalIdsRef = useRef<Set<string>>(new Set());
+  const notificationRangeRef = useRef<string | null>(null);
   const soundMutedRef = useRef(soundMuted);
   soundMutedRef.current = soundMuted;
 
@@ -426,8 +436,15 @@ export function DataProvider({
         sessionsByVenue: { pat: [], pok: [] } as Record<VenueId, OccupancySessionItem[]>,
       };
     }
-    return mapOverviewToFrontendState(overview, rules, timelines, staticMode, dataDate);
-  }, [dataDate, dataSource, overview, rules, staticMode, timelines]);
+    return mapOverviewToFrontendState(
+      overview,
+      rules,
+      timelines,
+      staticMode,
+      dataDate,
+      periodStartDate
+    );
+  }, [dataDate, dataSource, overview, periodStartDate, rules, staticMode, timelines]);
 
   const cameras = useMemo(() => {
     const scopeIds = getScopeVenueIds(restaurant);
@@ -444,12 +461,39 @@ export function DataProvider({
     return mapped.allEvents.filter((e) => scopeIds.includes(e.venue));
   }, [mapped.allEvents, restaurant]);
 
+  const currentStaffPosts = useMemo(() => {
+    const periodDays = staticMode ? getInclusiveDayCount(periodStartDate, dataDate) : 1;
+    return mapped.venues.flatMap((venue) => {
+      const scenario = mapped.scenariosByVenue[venue.id];
+      const evaluation = scenario.evaluateAt(videoTimes[venue.id], rules);
+      const evaluatedPosts = evaluation.staffPosts?.length
+        ? evaluation.staffPosts
+        : mapped.staffPosts.filter((post) => post.venue === venue.id);
+      return evaluatedPosts.map((post) => ({
+        ...post,
+        presentSeconds: post.presentSeconds * periodDays,
+        absentSeconds: post.absentSeconds * periodDays,
+        phoneSeconds: post.phoneSeconds * periodDays,
+        phoneIncidents: post.phoneIncidents * periodDays,
+        incidentsCount: post.incidentsCount * periodDays,
+      }));
+    });
+  }, [dataDate, mapped, periodStartDate, rules, staticMode, videoTimes]);
+
   const scopedStaffPosts = useMemo(() => {
     const scopeIds = getScopeVenueIds(restaurant);
-    return mapped.staffPosts.filter((p) => scopeIds.includes(p.venue));
-  }, [mapped.staffPosts, restaurant]);
+    return currentStaffPosts.filter((post) => scopeIds.includes(post.venue));
+  }, [currentStaffPosts, restaurant]);
 
   useEffect(() => {
+    const rangeKey = `${periodStartDate}:${dataDate}`;
+    if (notificationRangeRef.current !== rangeKey) {
+      notificationRangeRef.current = rangeKey;
+      knownCriticalIdsRef.current = new Set(
+        mapped.allEvents.filter((event) => event.color === "red").map((event) => event.id)
+      );
+      return;
+    }
     const criticals = mapped.allEvents.filter((e) => e.color === "red");
     if (knownCriticalIdsRef.current.size === 0 && criticals.length > 0) {
       for (const c of criticals) knownCriticalIdsRef.current.add(c.id);
@@ -466,7 +510,7 @@ export function DataProvider({
       showToast(`Алерт: ${newest.title} · ${newest.subject}`);
       playCriticalChime();
     }
-  }, [mapped.allEvents, playCriticalChime, showToast, wsConnected]);
+  }, [dataDate, mapped.allEvents, periodStartDate, playCriticalChime, showToast, wsConnected]);
 
   const setVideoTime = useCallback((venue: VenueId, seconds: number) => {
     setVideoTimes((prev) => {

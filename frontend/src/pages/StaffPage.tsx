@@ -39,17 +39,13 @@ export function StaffPage() {
   const scenario = scenariosByVenue[venueId];
   const currentTime = videoTimes[venueId];
   const summary = summaryByVenue[venueId];
-  const evaluation = scenario.evaluateAt(currentTime, rules);
 
   const venueCameras = cameras.filter((camera) => camera.venueId === venueId);
   const activeCamera =
     venueCameras.find((camera) => camera.id === params.get("camera")) ?? venueCameras[0] ?? cameras[0];
 
   const staticPosts = staffPosts.filter((post) => post.venue === venueId);
-  const venuePosts =
-    scenario.cameraStatus !== "running" && evaluation.staffPosts && evaluation.staffPosts.length > 0
-      ? evaluation.staffPosts
-      : staticPosts;
+  const venuePosts = staticPosts;
 
   const workPosts = venuePosts.filter((post) => post.zoneType === "staff_post");
   const restZones = venuePosts.filter((post) => post.zoneType === "rest_zone");
