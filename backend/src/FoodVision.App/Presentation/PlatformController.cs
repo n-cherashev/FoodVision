@@ -634,6 +634,13 @@ public sealed partial class PlatformController(
             var cap = Math.Max(0, tableZonesOnly.Sum(z => z.Capacity));
             totalCapacity += cap;
             var raw = await stateStore.GetOccupancySnapshotsAsync(vid, historyStartUtc, historyEndUtc, cancellationToken);
+            var rawHistoryDays = raw
+                .Select(s => DateOnly.FromDateTime(s.RecordedAt.ToOffset(offset).Date))
+                .Distinct()
+                .Count();
+            var forecastHistory = rawHistoryDays < 2
+                ? Array.Empty<OccupancySnapshotRecord>()
+                : raw.ToArray();
             var projected = staticDemoRepo.ProjectLoopedSnapshotsForWindow(
                 vid,
                 targetDate.AddDays(-7),
@@ -641,7 +648,7 @@ public sealed partial class PlatformController(
                 offset,
                 cap,
                 tableZonesOnly.Count,
-                raw);
+                forecastHistory);
             allAggregated.AddRange(AggregateVenueSnapshotsByBucket(projected, cap));
         }
         if (totalCapacity <= 0) totalCapacity = 24;
@@ -688,6 +695,9 @@ public sealed partial class PlatformController(
         }
 
         var maxPeakAcrossHours = hourlyRecords.Where(h => h.HasData).Select(h => h.PeakGuests).DefaultIfEmpty(0).Max();
+        var maxRecommendedWaiters = maxPeakAcrossHours > 0
+            ? Math.Max(effectiveMin, (int)Math.Ceiling(maxPeakAcrossHours / (double)effectiveNorm))
+            : effectiveMin;
         var classified = hourlyRecords.Select(h =>
         {
             var zone = "no_data";
@@ -725,9 +735,20 @@ public sealed partial class PlatformController(
             .Where(h => h.zone == "peak")
             .Select(h => new { hour = h.Hour, label = h.Label, expectedPeakGuests = h.PeakGuests, occupancyPct = h.Pct, recommendedWaiters = h.Waiters })
             .ToList();
-        var lowLoadIntervals = classified
-            .Where(h => h.zone == "low")
-            .Select(h => new { hour = h.Hour, label = h.Label, expectedPeakGuests = h.PeakGuests, occupancyPct = h.Pct, recommendedWaiters = h.Waiters })
+        var lowLoadIntervals = hourlyRecords
+            .Where(h => h.HasData && (
+                h.Pct <= 25 ||
+                h.PeakGuests <= Math.Max(2, effectiveNorm / 2) ||
+                (maxRecommendedWaiters > effectiveMin &&
+                    (h.Waiters == effectiveMin || h.AvgGuests <= effectiveNorm * effectiveMin))))
+            .Select(h => new
+            {
+                hour = h.Hour,
+                label = h.Label,
+                expectedPeakGuests = h.PeakGuests,
+                occupancyPct = h.Pct,
+                recommendedWaiters = Math.Max(effectiveMin, (int)Math.Ceiling(h.AvgGuests / effectiveNorm)),
+            })
             .ToList();
 
         var dayHalf = classified.Where(h => h.Hour < 16).ToList();
@@ -754,7 +775,7 @@ public sealed partial class PlatformController(
         }
 
         var overallPeak = maxPeakAcrossHours;
-        var overallWaiters = overallPeak > 0 ? Math.Max(effectiveMin, (int)Math.Ceiling(overallPeak / (double)effectiveNorm)) : effectiveMin;
+        var overallWaiters = maxRecommendedWaiters;
         var overallHostess = overallPeak >= effectiveNorm ? 1 : 0;
         var overallBartenders = overallPeak >= effectiveNorm * 2 ? 2 : 1;
 

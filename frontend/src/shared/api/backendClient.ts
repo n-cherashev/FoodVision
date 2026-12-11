@@ -432,6 +432,7 @@ function computeStaticForecast(
 
   const activePeaks = base.hours.filter((h) => h.hasData).map((h) => h.expectedPeakGuests);
   const maxPeak = Math.max(base.peakGuests, ...activePeaks, 0);
+  const maxRecommendedWaiters = maxPeak > 0 ? Math.max(min, Math.ceil(maxPeak / norm)) : min;
 
   const hours = base.hours.map((h) => {
     if (!h.hasData) {
@@ -481,7 +482,7 @@ function computeStaticForecast(
     };
   };
 
-  const overallWaiters = maxPeak > 0 ? Math.max(min, Math.ceil(maxPeak / norm)) : min;
+  const overallWaiters = maxRecommendedWaiters;
   const overallHostess = maxPeak >= norm ? 1 : 0;
   const overallBartenders = maxPeak >= norm * 2 ? 2 : 1;
 
@@ -508,13 +509,19 @@ function computeStaticForecast(
         recommendedWaiters: h.waiters,
       })),
     lowLoadIntervals: hours
-      .filter((h) => h.loadZone === "low")
+      .filter((h) =>
+        h.hasData &&
+        (h.expectedOccupancyPct <= 25 ||
+          h.expectedPeakGuests <= Math.max(2, Math.floor(norm / 2)) ||
+          (maxRecommendedWaiters > min &&
+            (h.waiters === min || h.expectedAvgGuests <= norm * min)))
+      )
       .map((h) => ({
         hour: h.hour,
         label: h.label,
         expectedPeakGuests: h.expectedPeakGuests,
         occupancyPct: h.expectedOccupancyPct,
-        recommendedWaiters: h.waiters,
+        recommendedWaiters: Math.max(min, Math.ceil(h.expectedAvgGuests / norm)),
       })),
     recommendedRoles: {
       waiters: overallWaiters,
