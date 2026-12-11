@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import type { AuthUser, VenueScope } from "@/shared/api/contracts";
 import { NETWORK_NAME } from "@/shared/mocks/directory";
@@ -42,6 +43,37 @@ export function Sidebar({
   venues,
 }: SidebarProps) {
   const { page, restaurant, url, go } = useRouter();
+  const [venueMenuOpen, setVenueMenuOpen] = useState(false);
+  const venuePickerRef = useRef<HTMLDivElement>(null);
+  const venueTriggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!venueMenuOpen) return;
+
+    const closeOnOutsideClick = (event: PointerEvent) => {
+      if (!venuePickerRef.current?.contains(event.target as Node)) {
+        setVenueMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        setVenueMenuOpen(false);
+        venueTriggerRef.current?.focus();
+      }
+    };
+
+    document.addEventListener("pointerdown", closeOnOutsideClick);
+    document.addEventListener("keydown", closeOnEscape);
+    return () => {
+      document.removeEventListener("pointerdown", closeOnOutsideClick);
+      document.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [venueMenuOpen]);
+
+  const venueOptions: Array<{ id: VenueScope; label: string }> = [
+    { id: "all", label: "Вся сеть" },
+    ...venues.map((venue) => ({ id: venue.id as VenueScope, label: venue.name })),
+  ];
 
   const isActive = (target: AppRoutePage) =>
     target === "monitoring"
@@ -90,25 +122,55 @@ export function Sidebar({
               <small>Ресторан · {venuesCount} точки</small>
             </div>
           </div>
-          <label className="sidebar-venue-pill">
-            <Icon name="location" />
-            <span className="sr-only">Выбрать ресторан</span>
-            <select
-              className="sidebar-venue-select"
-              value={restaurant}
-              onChange={(event) =>
-                go(page, { restaurant: event.target.value as VenueScope, camera: null }, true)
-              }
+          <div
+            ref={venuePickerRef}
+            className={`sidebar-venue-picker ${venueMenuOpen ? "is-open" : ""}`.trim()}
+          >
+            <button
+              ref={venueTriggerRef}
+              type="button"
+              className="sidebar-venue-trigger"
+              aria-label="Выбрать ресторан"
+              aria-haspopup="menu"
+              aria-expanded={venueMenuOpen}
+              aria-controls="sidebar-venue-options"
+              onClick={() => setVenueMenuOpen((isOpen) => !isOpen)}
             >
-              <option value="all">Вся сеть</option>
-              {venues.map((venue) => (
-                <option key={venue.id} value={venue.id}>
-                  {venue.name}
-                </option>
-              ))}
-            </select>
-            <Icon name="down" />
-          </label>
+              <Icon name="location" />
+              <span>
+                {restaurant === "all"
+                  ? "Вся сеть"
+                  : venues.find((venue) => venue.id === restaurant)?.name ?? "Выберите ресторан"}
+              </span>
+              <Icon name="down" className={venueMenuOpen ? "is-open" : ""} />
+            </button>
+            <div
+              id="sidebar-venue-options"
+              className="sidebar-venue-options"
+              role="menu"
+              hidden={!venueMenuOpen}
+            >
+              {venueOptions.map((option) => {
+                const selected = restaurant === option.id;
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    className={`sidebar-venue-option ${selected ? "is-selected" : ""}`.trim()}
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    onClick={() => {
+                      go(page, { restaurant: option.id, camera: null }, true);
+                      setVenueMenuOpen(false);
+                    }}
+                  >
+                    {selected ? <Icon name="check" /> : <span className="sidebar-venue-dot" />}
+                    <span>{option.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         <div className="sidebar-rule" />
