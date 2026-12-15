@@ -27,7 +27,7 @@ export const ROUTE_PATHS: Record<AppRoutePage, string> = {
 export const PAGE_TITLES: Record<AppRoutePage, string> = {
   home: "Дашборд",
   monitoring: "Мониторинг",
-  service: "Обслуживание гостей",
+  service: "Статус столов",
   occupancy: "Загрузка зала",
   staff: "Работа персонала",
   events: "События",

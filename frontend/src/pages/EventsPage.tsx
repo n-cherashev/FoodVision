@@ -57,6 +57,7 @@ export function EventsPage() {
       <PageHead
         title="События"
         subtitle="События видеоаналитики, отклонения от нормативов и видеоэпизоды."
+        showPeriodControl
         onExport={handleExport}
       />
 

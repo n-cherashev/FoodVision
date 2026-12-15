@@ -3,12 +3,14 @@ import { Link } from "react-router-dom";
 import { Icon } from "@/shared/ui/Icon";
 import { getVenueName } from "@/shared/mocks/directory";
 import { useRouter } from "@/app/router/RouterContext";
+import { PagePeriodButton } from "@/widgets/app-shell/PagePeriodButton";
 
 interface PageHeadProps {
   title: string;
   subtitle: string;
   extra?: ReactNode;
   hideEyebrow?: boolean;
+  showPeriodControl?: boolean;
   backTo?: string;
   backLabel?: string;
   onExport: () => void;
@@ -19,6 +21,7 @@ export function PageHead({
   subtitle,
   extra,
   hideEyebrow = false,
+  showPeriodControl = false,
   backTo,
   backLabel = "Назад",
   onExport,
@@ -48,6 +51,7 @@ export function PageHead({
       </div>
       <div className="head-actions">
         {extra}
+        {showPeriodControl ? <PagePeriodButton /> : null}
         <button
           type="button"
           className="btn"

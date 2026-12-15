@@ -1,9 +1,9 @@
 import { Link } from "react-router-dom";
 import { useAppData } from "@/app/providers/DataProvider";
+import { getPeriodDateRange } from "@/app/router/routes";
 import { useRouter } from "@/app/router/RouterContext";
 import { createAndDownloadReport } from "@/features/report-export/exportWorkbook";
 import { aggregateHourlyOccupancy } from "@/shared/api/backendClient";
-import { formatDurationRu } from "@/shared/lib/format";
 import { getVenueName } from "@/shared/mocks/directory";
 import { Badge } from "@/shared/ui/Badge";
 import { Icon } from "@/shared/ui/Icon";
@@ -14,19 +14,18 @@ import { EventList } from "@/widgets/events-list/EventList";
 import { HourlyChart } from "@/widgets/occupancy-charts/HourlyChart";
 
 export function HomePage() {
-  const { restaurant, period, periodLabel, dataDate, url } = useRouter();
+  const { restaurant, period, periodLabel, dataDate, params, url } = useRouter();
   const {
     allTables,
     allEvents,
     reviews,
     rules,
-    backendConnected,
     cameras,
     scenariosByVenue,
     staffPosts,
     hourlyOccupancyByVenue,
-    summaryByVenue,
     openEventModal,
+    openPeriodModal,
     saveReport,
   } = useAppData();
 
@@ -36,50 +35,39 @@ export function HomePage() {
   const guests = allTables.reduce((s, t) => s + t.guests, 0);
   const totalCap = Math.max(1, allTables.reduce((s, t) => s + t.capacity, 0));
   const occPct = allTables.length > 0 ? Math.round((guests / totalCap) * 100) : 0;
+  const occupancyIssues = allEvents.filter((event) => event.module === "occupancy" && event.color === "red");
+  const dateRange = getPeriodDateRange(params);
+  const displayDate = (iso: string) =>
+    new Date(`${iso}T12:00:00`).toLocaleDateString("ru-RU", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+    });
+  const dashboardPeriodLabel = `${displayDate(dateRange.from)} — ${displayDate(dateRange.to)} | Весь день`;
 
-  const avgApproachSeconds =
-    restaurant === "all"
-      ? (() => {
-          const vals = [summaryByVenue.pat.avgFirstContactSeconds, summaryByVenue.pok.avgFirstContactSeconds].filter(
-            (v): v is number => v !== null
-          );
-          return vals.length > 0 ? vals.reduce((a, b) => a + b, 0) / vals.length : null;
-        })()
-      : summaryByVenue[restaurant].avgFirstContactSeconds;
+  const attentionEvents = [
+    ...allEvents.filter((event) => event.key === "SlaOverdue" || event.title === "Превышено ожидание официанта"),
+    ...allEvents.filter((event) => event.key !== "SlaOverdue" && event.title !== "Превышено ожидание официанта"),
+  ].slice(0, 4);
 
-  const avgApproachLabel = formatDurationRu(avgApproachSeconds);
-  const runningCameras = cameras.filter((c) => c.status === "running").length;
-
-  const attentionEvents = allEvents.slice(0, 4);
-
-  const serviceIssuesCount = allEvents.filter((e) => e.module === "service").length;
   const staffOnlyPosts = staffPosts.filter((p) => p.zoneType === "staff_post");
+  const staffRestZones = staffPosts.filter((p) => p.zoneType === "rest_zone");
   const activeStaffPostsCount = staffOnlyPosts.filter((p) => p.presentNow).length;
   const avgStaffPresencePct = staffOnlyPosts.length
     ? Math.round(
         staffOnlyPosts.reduce((s, p) => s + p.presencePct, 0) / staffOnlyPosts.length
       )
     : 0;
-  const staffPhoneIncidents = staffOnlyPosts.reduce((s, p) => s + p.phoneIncidents, 0);
+  const staffViolations = staffPosts.reduce((sum, post) => sum + post.phoneIncidents + post.incidentsCount, 0);
 
-  const hourlyPoints = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant);
+  const hourlyPoints = aggregateHourlyOccupancy(hourlyOccupancyByVenue, restaurant).filter(
+    (point) => point.hour >= 8 && point.hour <= 22
+  );
   const hasHourlyData = hourlyPoints.some((p) => p.hasData);
   const peakPoint = hourlyPoints.reduce(
     (best, cur) => (cur.maxGuests > best.maxGuests ? cur : best),
     hourlyPoints[0] ?? { label: "—", maxGuests: 0, hasData: false }
   );
-
-  const sparkMax = Math.max(1, ...hourlyPoints.map((p) => p.maxGuests));
-  const sparkPoints =
-    hourlyPoints.length > 1
-      ? hourlyPoints
-          .map((p, idx) => {
-            const x = Math.round((idx / (hourlyPoints.length - 1)) * 200);
-            const y = Math.round(32 - (p.maxGuests / sparkMax) * 28);
-            return `${x},${y}`;
-          })
-          .join(" ")
-      : "0,32 200,32";
 
   function handleExport() {
     const report = createAndDownloadReport({
@@ -103,128 +91,80 @@ export function HomePage() {
   return (
     <>
       <PageHead
-        title="Текущий мониторинг"
+        title="Текущие показатели"
         subtitle="Выберите направление, чтобы перейти к камерам и подробной аналитике."
         hideEyebrow
         extra={
-          <span className="snapshot">
-            <Icon name="clock" />
-            {backendConnected
-              ? `Backend · камер активно: ${runningCameras}/${cameras.length}`
-              : "Подключение к backend…"}
-          </span>
+          <div className="home-head-actions">
+            <button type="button" className="btn home-period-button" onClick={openPeriodModal}>
+              <Icon name="calendar" />
+              <span>{dashboardPeriodLabel}</span>
+            </button>
+          </div>
         }
         onExport={handleExport}
       />
 
-      <div className="module-grid">
-        <Link className="module-card" to={url("service")}>
+      <div className="module-grid home-module-grid">
+        <Link className="module-card home-module-card table-module-card" to={url("service")}>
           <div className="module-top">
             <span className="module-icon">
               <Icon name="table" />
             </span>
             <span className="module-name">Статус столов</span>
           </div>
-          <div className="big-value">
-            {occupied}
-            <span>из {allTables.length} заняты</span>
+          <div className="home-table-stats">
+            <div className="home-table-stat is-occupied"><span>Заняты</span><strong>{occupied}</strong><small>из {allTables.length}</small></div>
+            <div className="home-table-stat is-ready"><span>Готовы к посадке</span><strong>{ready}</strong></div>
+            <div className="home-table-stat is-dirty"><span>Нужна уборка</span><strong>{dirty}</strong></div>
           </div>
-          <p className="module-description">
-            Готовы к посадке: {ready} · нужна уборка: {dirty}
-          </p>
-          <div className="mini-states">
-            <span style={{ flex: Math.max(0.2, occupied) }} />
-            <span className="dirty" style={{ flex: Math.max(0.2, dirty) }} />
-            <span className="ready" style={{ flex: Math.max(0.2, ready) }} />
+          <div className="home-status-bar" aria-label={`${occupied} заняты, ${ready} готовы к посадке, ${dirty} требуют уборки`}>
+            <span className="occupied" style={{ width: `${allTables.length ? occupied / allTables.length * 100 : 0}%` }} />
+            <span className="ready" style={{ width: `${allTables.length ? ready / allTables.length * 100 : 0}%` }} />
+            <span className="dirty" style={{ width: `${allTables.length ? dirty / allTables.length * 100 : 0}%` }} />
           </div>
           <div className="module-footer">
             Посмотреть столы
-            <Icon name="table" />
+            <Icon name="chevron" />
           </div>
         </Link>
 
-        <Link className="module-card" to={url("service")}>
-          <div className="module-top">
-            <span className="module-icon">
-              <Icon name="service" />
-            </span>
-            <span className="module-name">Обслуживание гостей</span>
-          </div>
-          <div className="big-value">
-            {avgApproachLabel}
-            <span>до официанта</span>
-          </div>
-          <p className="module-description">Среднее время первого подхода по CV</p>
-          <div className="card-mini">
-            <Badge color="amber">Событий: {serviceIssuesCount}</Badge>
-            <span className="muted">по видеоаналитике</span>
-          </div>
-          <div className="module-footer">
-            Проверить обслуживание
-            <Icon name="service" />
-          </div>
-        </Link>
-
-        <Link className="module-card" to={url("occupancy")}>
+        <Link className="module-card home-module-card occupancy-module-card" to={url("occupancy")}>
           <div className="module-top">
             <span className="module-icon">
               <Icon name="users" />
             </span>
             <span className="module-name">Загрузка зала</span>
           </div>
-          <div className="big-value">
-            {guests}
-            <span>гостей в зале</span>
+          <div className="home-occupancy-stats">
+            <div><span>Гостей в зале</span><strong>{guests}</strong><small>все столы</small></div>
+            <div><span>Заполненность зала</span><strong>{occPct}%</strong><small>посадочных мест</small></div>
           </div>
-          <p className="module-description">{occPct}% посадочных мест занято</p>
-          <svg className="mini-spark" viewBox="0 0 200 35" aria-hidden="true">
-            <polyline
-              points={sparkPoints}
-              stroke="#d4af24"
-              fill="none"
-              strokeWidth="2"
-            />
-          </svg>
+          <Badge className="home-module-badge" color={occupancyIssues.length ? "amber" : ""}>
+            {occupancyIssues.length ? `Событий: ${occupancyIssues.length}` : "Нет событий"}
+          </Badge>
           <div className="module-footer">
             Изучить загрузку
-            <Icon name="chart" />
+            <Icon name="chevron" />
           </div>
         </Link>
 
-        <Link className="module-card" to={url("staff")}>
+        <Link className="module-card home-module-card staff-module-card" to={url("staff")}>
           <div className="module-top">
             <span className="module-icon">
               <Icon name="staff" />
             </span>
             <span className="module-name">Работа персонала</span>
           </div>
-          <div className="big-value">
-            {staffOnlyPosts.length > 0 ? activeStaffPostsCount : "—"}
-            <span>
-              {staffOnlyPosts.length > 0
-                ? `из ${staffOnlyPosts.length} постов`
-                : "посты не размечены"}
-            </span>
+          <div className="home-staff-stats">
+            <div><span>Присутствие</span><strong>{staffOnlyPosts.length ? `${avgStaffPresencePct}%` : "—"}</strong></div>
+            <div><span>На постах</span><strong>{staffOnlyPosts.length ? activeStaffPostsCount : "—"}</strong><small>{staffOnlyPosts.length ? `из ${staffOnlyPosts.length}` : "не размечены"}</small></div>
+            <div><span>В зонах отдыха</span><strong>{staffRestZones.length ? staffRestZones.filter((post) => post.presentNow).length : "—"}</strong><small>{staffRestZones.length ? `из ${staffRestZones.length}` : "не размечены"}</small></div>
           </div>
-          <p className="module-description">Присутствие и рабочие действия</p>
-          <div className="card-mini">
-            <Badge
-              color={
-                staffPhoneIncidents > 0
-                  ? "amber"
-                  : staffOnlyPosts.length > 0
-                    ? "green"
-                    : ""
-              }
-            >
-              {staffOnlyPosts.length > 0
-                ? `Присутствие: ${avgStaffPresencePct}%`
-                : "Обезличенный учёт"}
-            </Badge>
-          </div>
+          <Badge className="home-module-badge" color={staffViolations ? "red" : ""}>{staffViolations ? `Нарушения: ${staffViolations}` : "Нет нарушений"}</Badge>
           <div className="module-footer">
             Проверить смену
-            <Icon name="staff" />
+            <Icon name="chevron" />
           </div>
         </Link>
       </div>
@@ -232,7 +172,7 @@ export function HomePage() {
       <div className="home-grid has-cameras">
         <Panel
           title="Требуют внимания"
-          subtitle="Последние наблюдения и отклонения от нормативов"
+          subtitle="Последние отклонения от нормативов"
           right={
             <Link className="text-link" to={url("events")}>
               Все события
@@ -247,25 +187,19 @@ export function HomePage() {
 
         <Panel
           title="Гости в течение дня"
-          subtitle="Пиковое количество гостей по часам из БД"
-          note={
-            hasHourlyData
-              ? "Показаны фактические наблюдения видеоаналитики за выбранный период."
-              : "Запустите наблюдение камеры, чтобы собрать почасовую статистику."
-          }
+          subtitle="Количество одновременно присутствующих гостей"
         >
           <div className="panel-body">
-            <div className="spread" style={{ marginBottom: 14 }}>
+            <div className="spread home-guests-now">
               <div className="occupancy-number">
-                {guests} <span>в зале по видео</span>
+                {guests} <span>в зале на {new Date().toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" })}</span>
               </div>
-              <Badge>{runningCameras > 0 ? "Live с backend" : "Ожидание запуска"}</Badge>
             </div>
             <HourlyChart points={hourlyPoints} />
             <div className="insight-line">
               <Icon name="calendar" />
               <span>
-                {hasHourlyData && peakPoint.maxGuests > 0
+                  {hasHourlyData && peakPoint.maxGuests > 0
                   ? `Зафиксированный пик за период — ${peakPoint.maxGuests} гостей в ${peakPoint.label}.`
                   : "После запуска наблюдения здесь отобразится фактический пиковый час."}
               </span>
@@ -295,10 +229,12 @@ export function HomePage() {
                   : "Без зон";
               const badgeColor = isRunning ? "green" : zonesCount > 0 ? "amber" : "";
               const scenario = scenariosByVenue[cam.venueId];
+              const cameraTables = allTables.filter((table) => table.venue === cam.venueId && table.camera === cam.id);
+              const cameraSeats = cameraTables.reduce((sum, table) => sum + table.capacity, 0);
 
               return (
                 <article key={`${cam.venueId}-${cam.id}`} className="home-camera-item">
-                  <div className="home-camera-frame">
+                  <Link className="home-camera-frame camera-preview-link" to={url("service", { restaurant: cam.venueId, camera: cam.id })} aria-label={`Открыть статус столов: ${cam.name}`}>
                     <CameraPreviewThumb
                       previewUrl={scenario?.previewUrl}
                       posterUrl={scenario?.posterUrl}
@@ -307,11 +243,11 @@ export function HomePage() {
                       statusLabel={statusLabel}
                       badgeColor={badgeColor}
                     />
-                  </div>
+                  </Link>
                   <div className="home-camera-meta">
                     <strong>{cam.name}</strong>
                     <span>
-                      {getVenueName(cam.venueId)} · {cam.zone}
+                      {getVenueName(cam.venueId)} · Столов: {cameraTables.length} · {cameraSeats} мест
                     </span>
                   </div>
                 </article>

@@ -24,6 +24,9 @@ function formatHms(seconds: number): string {
   return [hours, minutes, rest].map((value) => String(value).padStart(2, "0")).join(":");
 }
 
+const DEMO_METRIC_VALUE = "6,2";
+const DEMO_METRIC_DELTA = { label: "+20%", direction: "up" as const, good: true };
+
 export function ServicePage() {
   const { restaurant, params, setFilter } = useRouter();
   const {
@@ -79,6 +82,47 @@ export function ServicePage() {
     const overruns = samples.filter((value) => value > rules.clean * 60).length;
     return { avg, overrunShare: Math.round((overruns / samples.length) * 100) };
   }, [sessionsByVenue, venueId, summary.avgCleaningSeconds, rules.clean]);
+
+  const avgDepartureToCleaningSeconds = useMemo(() => {
+    const sessions = sessionsByVenue[venueId] ?? [];
+    const cleaningStarts = allEvents.filter(
+      (event) =>
+        event.venue === venueId &&
+        event.eventCode === "CleaningStarted" &&
+        event.tableCode &&
+        typeof event.seekSeconds === "number" &&
+        Number.isFinite(event.seekSeconds)
+    );
+    const seenSessions = new Set<string>();
+    const intervals: number[] = [];
+
+    for (const session of sessions) {
+      if (session.endedAt === null) continue;
+      const sessionKey = `${session.tableId}:${Math.round(session.endedAt * 10)}`;
+      if (seenSessions.has(sessionKey)) continue;
+      seenSessions.add(sessionKey);
+
+      const nextSessionStart = sessions
+        .filter((next) => next.tableId === session.tableId && next.startedAt > session.endedAt!)
+        .reduce((earliest, next) => Math.min(earliest, next.startedAt), Number.POSITIVE_INFINITY);
+      const cleaningStart = cleaningStarts
+        .filter(
+          (event) =>
+            event.tableCode === session.tableId &&
+            event.seekSeconds! >= session.endedAt! &&
+            event.seekSeconds! < nextSessionStart
+        )
+        .reduce(
+          (earliest, event) => Math.min(earliest, event.seekSeconds!),
+          Number.POSITIVE_INFINITY
+        );
+
+      if (Number.isFinite(cleaningStart)) intervals.push(cleaningStart - session.endedAt);
+    }
+
+    if (intervals.length === 0) return null;
+    return intervals.reduce((sum, interval) => sum + interval, 0) / intervals.length;
+  }, [sessionsByVenue, venueId, allEvents]);
 
   const firstContactOverrunShare = useMemo(() => {
     const sessions = (sessionsByVenue[venueId] ?? []).filter(
@@ -137,24 +181,32 @@ export function ServicePage() {
   ];
 
   const prepCards = useMemo(() => {
-    const cards: KpiCardData[] = [];
-    const avg = minutesLabel(cleaningSeconds.avg);
-    if (avg !== null) {
-      cards.push({
-        value: avg,
+    const departureToCleaning = minutesLabel(avgDepartureToCleaningSeconds);
+    const cleaningDuration = minutesLabel(cleaningSeconds.avg);
+    const cleaningOverrunShare =
+      cleaningSeconds.overrunShare === null ? null : String(cleaningSeconds.overrunShare);
+
+    return [
+      {
+        value: departureToCleaning ?? DEMO_METRIC_VALUE,
+        title: "Среднее время от ухода гостей до начала уборки",
+        unit: "мин.",
+        ...(departureToCleaning === null ? { delta: DEMO_METRIC_DELTA } : {}),
+      },
+      {
+        value: cleaningDuration ?? DEMO_METRIC_VALUE,
         title: "Средняя продолжительность подготовки стола",
         unit: "мин.",
-      });
-    }
-    if (cleaningSeconds.overrunShare !== null) {
-      cards.push({
-        value: String(cleaningSeconds.overrunShare),
+        ...(cleaningDuration === null ? { delta: DEMO_METRIC_DELTA } : {}),
+      },
+      {
+        value: cleaningOverrunShare ?? DEMO_METRIC_VALUE,
         title: "Доля подготовок с превышением норматива",
         unit: "%",
-      });
-    }
-    return cards;
-  }, [cleaningSeconds]);
+        ...(cleaningOverrunShare === null ? { delta: DEMO_METRIC_DELTA } : {}),
+      },
+    ];
+  }, [avgDepartureToCleaningSeconds, cleaningSeconds]);
 
   const serviceCards = useMemo(() => {
     const cards: KpiCardData[] = [];

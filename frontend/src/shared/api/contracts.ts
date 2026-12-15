@@ -198,6 +198,7 @@ export interface StaffMember {
 
 export interface OperationalEvent {
   id: string;
+  eventCode?: string;
   key: string;
   time: string;
   date: string;

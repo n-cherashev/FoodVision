@@ -39,7 +39,7 @@ export const MODULES: Record<ModuleId, ModuleMeta> = {
   },
   service: {
     id: "service",
-    name: "Обслуживание гостей",
+    name: "Статус столов",
     icon: "service",
     desc: "Время на каждом этапе обслуживания",
     intro: "От посадки до расчёта: время обслуживания и отклонения от нормативов.",

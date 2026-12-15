@@ -2,11 +2,12 @@ import { Link } from "react-router-dom";
 import { Icon, type IconName } from "@/shared/ui/Icon";
 import { useRouter } from "@/app/router/RouterContext";
 import type { AppRoutePage } from "@/app/router/routes";
+import { PagePeriodButton } from "@/widgets/app-shell/PagePeriodButton";
 
 type MonitoringPage = "service" | "occupancy" | "staff";
 
 const TABS: Array<{ page: MonitoringPage; label: string; icon: IconName }> = [
-  { page: "service", label: "Обслуживание гостей", icon: "cup" },
+  { page: "service", label: "Статус столов", icon: "cup" },
   { page: "occupancy", label: "Загрузка зала", icon: "table" },
   { page: "staff", label: "Работа персонала", icon: "users" },
 ];
@@ -21,6 +22,7 @@ export function MonitoringMenu({ active }: { active: MonitoringPage }) {
           <Icon name="back" />
         </Link>
         <h1>Мониторинг</h1>
+        <PagePeriodButton className="monitoring-period-trigger" />
       </div>
 
       <div className="mmenu-tabs" role="tablist" aria-label="Разделы мониторинга">
