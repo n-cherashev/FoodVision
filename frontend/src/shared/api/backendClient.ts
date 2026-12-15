@@ -1510,6 +1510,7 @@ export function mapOverviewToFrontendState(
           : new Date(rawEvt.timestamp).toLocaleDateString("ru-RU");
       allEvents.push({
         id: date && date !== rawEvt.timestamp.slice(0, 10) ? `${ev.id}:${date}` : ev.id,
+        eventCode: rawEvt.eventType,
         key: ev.normKey,
         time: ev.timeLabel,
         date: eventDateLabel,

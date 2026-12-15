@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "@/shared/ui/Icon";
 import { useAppData } from "@/app/providers/DataProvider";
@@ -10,7 +11,6 @@ interface TopbarProps {
   hasNewEvents: boolean;
   criticalAlertsCount?: number;
   onOpenMenu: () => void;
-  onOpenPeriod: () => void;
 }
 
 interface Crumb {
@@ -36,7 +36,6 @@ export function Topbar({
   hasNewEvents,
   criticalAlertsCount = 0,
   onOpenMenu,
-  onOpenPeriod,
 }: TopbarProps) {
   const { page, restaurant, period, periodLabel, dataDate, url } = useRouter();
   const {
@@ -50,9 +49,12 @@ export function Topbar({
 
   const crumbs = buildCrumbs(page);
   const isCamerasPage = page === "monitoring";
+  const [now, setNow] = useState(() => new Date());
 
-  const periodLabelShort =
-    period === "today" ? "Сегодня" : period === "week" ? "7 дней" : "Период";
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   function handleExport() {
     const report = createAndDownloadReport({
@@ -74,7 +76,7 @@ export function Topbar({
   }
 
   return (
-    <header className={`topbar ${isCamerasPage ? "is-tall" : ""}`.trim()}>
+    <header className={`topbar ${isCamerasPage ? "is-tall" : ""} ${page === "home" ? "is-dashboard" : ""}`.trim()}>
       <button
         type="button"
         className="btn ghost icon-only mobile-menu"
@@ -108,15 +110,9 @@ export function Topbar({
           </button>
         ) : null}
 
-        <button
-          type="button"
-          className="btn ghost period-trigger"
-          aria-label="Выбрать период"
-          onClick={onOpenPeriod}
-        >
-          <Icon name="calendar" />
-          <span>{periodLabelShort}</span>
-        </button>
+        <span className="topbar-current-time" aria-label="Текущая дата и время">
+          {now.toLocaleDateString("ru-RU", { day: "numeric", month: "long" })}, {now.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+        </span>
 
         <Link
           className={`btn ghost icon-only bell ${criticalAlertsCount > 0 ? "has-critical" : ""}`}

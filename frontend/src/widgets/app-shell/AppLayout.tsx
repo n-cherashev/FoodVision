@@ -33,7 +33,6 @@ export function AppLayout() {
     allEvents,
     confirmCleaning,
     activeModal,
-    openPeriodModal,
     openAssistantModal,
     closeModal,
     toastMessage,
@@ -90,10 +89,9 @@ export function AppLayout() {
         hasNewEvents={newEventsCount > 0}
         criticalAlertsCount={criticalAlertsCount}
         onOpenMenu={() => setMenuOpen((prev) => !prev)}
-        onOpenPeriod={openPeriodModal}
       />
 
-      <main className="main" id="main">
+      <main className={`main ${page === "home" ? "home-dashboard" : ""}`.trim()} id="main">
         {backendError ? (
           <div className="backend-banner">
             <strong>Подключение к backend:</strong> {backendError}

@@ -43,7 +43,7 @@ export function PeriodDialog({
   onClose,
 }: PeriodDialogProps) {
   const defaultTo = to || todayIso();
-  const defaultFrom = from || isoDateOffset(defaultTo, -6);
+  const defaultFrom = from || defaultTo;
 
   const [fromVal, setFromVal] = useState(defaultFrom);
   const [toVal, setToVal] = useState(defaultTo);
@@ -51,16 +51,11 @@ export function PeriodDialog({
   useEffect(() => {
     if (open) {
       const nextTo = to || todayIso();
-      const nextFrom = from || isoDateOffset(nextTo, -6);
+      const nextFrom = from || nextTo;
       setFromVal(nextFrom);
       setToVal(nextTo);
     }
   }, [open, from, to]);
-
-  function handleAnchorChange(anchorIso: string) {
-    setToVal(anchorIso);
-    setFromVal(isoDateOffset(anchorIso, -6));
-  }
 
   function handleSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -80,7 +75,7 @@ export function PeriodDialog({
       labelledBy="period-title"
     >
       <div className="dialog-head">
-        <h2 id="period-title">Неделя аналитики</h2>
+        <h2 id="period-title">Период аналитики</h2>
         <button
           type="button"
           className="btn ghost icon-only"
@@ -92,67 +87,68 @@ export function PeriodDialog({
       </div>
 
       <form className="period-body" onSubmit={handleSubmit}>
-        <div className="period-presets">
-          {[
-            ["today", "Сегодня (неделя)"],
-            ["tomorrow", "Завтра (неделя)"],
-            ["yesterday", "Вчера (неделя)"],
-          ].map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              className={`btn ${period === key ? "primary" : ""}`}
-              onClick={() => {
-                onApplyPreset(key as PeriodPreset);
-                onClose();
-              }}
-            >
-              {label}
-            </button>
-          ))}
+        <div className="period-picker-grid">
+          <section className="period-presets" aria-label="Быстрый выбор периода">
+            {[
+              ["today", "Сегодня"],
+              ["yesterday", "Вчера"],
+              ["week", "Текущая неделя"],
+              ["week", "Предыдущая неделя"],
+              ["custom", "Текущий месяц"],
+              ["custom", "Предыдущий месяц"],
+              ["custom", "Свои значения"],
+            ].map(([key, label], index) => (
+              <button
+                key={`${key}-${index}`}
+                type="button"
+                className={`period-preset ${period === key && index < 3 ? "is-active" : ""}`}
+                onClick={() => {
+                  if (index < 3) {
+                    onApplyPreset(key as PeriodPreset);
+                    onClose();
+                  } else if (index === 3) {
+                    const end = isoDateOffset(todayIso(), -7);
+                    setToVal(end);
+                    setFromVal(isoDateOffset(end, -6));
+                  } else if (index === 4 || index === 5) {
+                    const date = new Date(`${todayIso()}T12:00:00`);
+                    date.setDate(1);
+                    if (index === 5) date.setMonth(date.getMonth() - 1);
+                    const y = date.getFullYear();
+                    const m = String(date.getMonth() + 1).padStart(2, "0");
+                    const last = new Date(y, date.getMonth() + 1, 0).getDate();
+                    setFromVal(`${y}-${m}-01`);
+                    setToVal(`${y}-${m}-${String(last).padStart(2, "0")}`);
+                  }
+                }}
+              >
+                {label}
+              </button>
+            ))}
+            <button type="button" className="text-link period-reset" onClick={() => {
+              setFromVal(todayIso());
+              setToVal(todayIso());
+            }}>Сбросить</button>
+          </section>
+          <section className="period-calendar" aria-label="Диапазон дат">
+            <h3>Диапазон дат</h3>
+            <div className="period-inputs">
+              <label className="field">С<input className="control" type="date" value={fromVal} required onChange={(e) => setFromVal(e.target.value)} /></label>
+              <label className="field">По<input className="control" type="date" value={toVal} required onChange={(e) => setToVal(e.target.value)} /></label>
+            </div>
+            <p className="small muted">Выбранный период: {fromVal.split("-").reverse().join(".")} — {toVal.split("-").reverse().join(".")}</p>
+          </section>
+          <section className="period-time" aria-label="Временной период">
+            <h3>Временной период</h3>
+            <div className="period-time-slots">
+              {Array.from({ length: 15 }, (_, index) => index + 8).map((hour) => (
+                <span key={hour} className="period-time-slot">{String(hour).padStart(2, "0")}:00–{String(hour + 1).padStart(2, "0")}:00</span>
+              ))}
+            </div>
+            <p className="small muted">Интервалы показаны для навигации по почасовой аналитике.</p>
+          </section>
         </div>
-
-        <label className="field">
-          Опорный день (выводится выбранный день и 6 дней до него)
-          <input
-            className="control"
-            type="date"
-            value={toVal}
-            required
-            onChange={(e) => handleAnchorChange(e.target.value)}
-          />
-        </label>
-
-        <div className="period-inputs">
-          <label className="field">
-            С
-            <input
-              className="control"
-              type="date"
-              value={fromVal}
-              required
-              onChange={(e) => setFromVal(e.target.value)}
-            />
-          </label>
-          <label className="field">
-            По
-            <input
-              className="control"
-              type="date"
-              value={toVal}
-              required
-              onChange={(e) => setToVal(e.target.value)}
-            />
-          </label>
-        </div>
-
-        <p className="small muted">
-          Ролики зациклены по расписанию на 7 дней: окно {fromVal.split("-").reverse().join(".")} — {toVal.split("-").reverse().join(".")}.
-        </p>
-
-        <button className="btn primary" type="submit">
-          Применить период
-        </button>
+        <button className="btn primary period-apply" type="submit">Применить</button>
       </form>
     </ModalDialog>
   );

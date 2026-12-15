@@ -66,7 +66,11 @@ export function MonitoringCamerasPage() {
             cam.status === "error" ? "red" : isRunning ? "green" : "amber";
 
           return (
-            <article className="camera-card" key={`${cam.venueId}-${cam.id}-${index}`}>
+            <Link
+              className="camera-card camera-card-link"
+              key={`${cam.venueId}-${cam.id}-${index}`}
+              to={url("service", { restaurant: cam.venueId, camera: cam.id })}
+            >
               <div className="camera-preview">
                 <CameraPreviewThumb
                   previewUrl={scenario?.previewUrl}
@@ -85,15 +89,12 @@ export function MonitoringCamerasPage() {
                     ? `Столы 1–${tablesCount} · ${seatsLabel(seatsCount)}`
                     : cam.zone}
                 </p>
-                <Link
-                  className="camera-open"
-                  to={url("service", { restaurant: cam.venueId, camera: cam.id })}
-                >
+                <span className="camera-open">
                   <span>Открыть аналитику</span>
                   <Icon name="chevron" />
-                </Link>
+                </span>
               </div>
-            </article>
+            </Link>
           );
         })}
       </div>
