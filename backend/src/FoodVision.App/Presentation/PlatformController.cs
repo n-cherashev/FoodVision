@@ -2,8 +2,6 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using FoodVision.Api.Services;
-using FoodVision.Orders.Application.DTOs;
-using FoodVision.Orders.Application.Features;
 using FoodVision.Shared.Core.Abstractions;
 using FoodVision.Tables.Application.Features;
 using FoodVision.Tables.Contracts;
@@ -17,7 +15,6 @@ public sealed partial class PlatformController(
     IDispatcher dispatcher,
     AnalyticsClient analyticsClient,
     PlatformStateStore stateStore,
-    StaticDemoRepository staticDemoRepo,
     AssistantService assistantService,
     NotificationService notificationService) : ControllerBase
 {
@@ -91,7 +88,6 @@ public sealed partial class PlatformController(
             var allTablesStates = new List<TableSessionStateDto>();
             var allEvents = new List<TableEventDto>();
             var allOccSessions = new List<OccupancySessionDto>();
-            var allOrders = new List<OrderDetailsDto>();
 
             foreach (var cam in venueCams)
             {
@@ -109,10 +105,6 @@ public sealed partial class PlatformController(
                 var sRes = await stateStore.GetOccupancySessionsAsync(camSessionId, cancellationToken);
                 allOccSessions.AddRange(sRes);
 
-                var oRes = await dispatcher.Send<IReadOnlyList<OrderDetailsDto>, GetOrdersBySessionQuery>(
-                    new(camSessionId),
-                    cancellationToken);
-                if (oRes.IsSuccess) allOrders.AddRange(oRes.Value);
             }
 
             // Deduplicate table states across multiple cameras of the same venue without double-counting
@@ -145,20 +137,14 @@ public sealed partial class PlatformController(
                 .ToList();
             var totalCapacity = Math.Max(0, tableZonesOnly.Sum(z => z.Capacity));
 
-            var projectedPeriod = staticDemoRepo.ProjectLoopedSnapshotsForWindow(
-                v.Id, fromDate, toDate, offset, totalCapacity, tableZonesOnly.Count, rawPeriodSnapshots);
-            var projectedHeatmap = staticDemoRepo.ProjectLoopedSnapshotsForWindow(
-                v.Id, heatmapStartDate, heatmapEndDate, offset, totalCapacity, tableZonesOnly.Count, rawHeatmapSnapshots);
-
-            var periodSnapshots = AggregateVenueSnapshotsByBucket(projectedPeriod, totalCapacity);
-            var heatmapSnapshots = AggregateVenueSnapshotsByBucket(projectedHeatmap, totalCapacity);
+            var periodSnapshots = AggregateVenueSnapshotsByBucket(rawPeriodSnapshots, totalCapacity);
+            var heatmapSnapshots = AggregateVenueSnapshotsByBucket(rawHeatmapSnapshots, totalCapacity);
 
             var hourlyOccupancy = BuildHourlyOccupancy(periodSnapshots, totalCapacity, offset);
             var dailyHourlyHeatmap = BuildDailyHourlyHeatmap(heatmapSnapshots, totalCapacity, offset);
             var metricsSummary = BuildMetricsSummary(
                 orderedSessions,
-                periodSnapshots,
-                allOrders);
+                periodSnapshots);
 
             var enrichedEvents = orderedEvents.Select(e =>
             {
@@ -447,8 +433,7 @@ public sealed partial class PlatformController(
 
     private static VenueMetricsSummaryDto BuildMetricsSummary(
         IReadOnlyList<OccupancySessionDto> sessions,
-        IReadOnlyList<OccupancySnapshotRecord> snapshots,
-        IReadOnlyList<OrderDetailsDto> orders)
+        IReadOnlyList<OccupancySnapshotRecord> snapshots)
     {
         var snapPeak = snapshots.Count > 0 ? snapshots.Max(s => s.SeatedGuests) : 0;
         var sessPeak = sessions.Count > 0 ? sessions.Max(s => s.MaxPeople) : 0;
@@ -481,23 +466,6 @@ public sealed partial class PlatformController(
         var totalApproaches = sessions.Sum(s => s.StaffVisitsCount);
         var slaViolationsCount = sessions.Count(s => s.SlaViolated);
 
-        var hasPosData = orders.Count > 0;
-        var foodDurations = orders
-            .Where(o => o.FirstDishServedAt.HasValue)
-            .Select(o => Math.Max(0.0, (o.FirstDishServedAt!.Value - o.OpenedAt).TotalSeconds))
-            .ToList();
-        double? avgOrderToFoodSeconds = foodDurations.Count > 0
-            ? Math.Round(foodDurations.Average(), 1)
-            : null;
-
-        var billDurations = orders
-            .Where(o => o.PaidAt.HasValue && o.ClosedAt.HasValue)
-            .Select(o => Math.Max(0.0, (o.ClosedAt!.Value - o.PaidAt!.Value).TotalSeconds))
-            .ToList();
-        double? avgBillToCloseSeconds = billDurations.Count > 0
-            ? Math.Round(billDurations.Average(), 1)
-            : null;
-
         return new VenueMetricsSummaryDto(
             peakGuests,
             sessions.Count,
@@ -506,10 +474,7 @@ public sealed partial class PlatformController(
             avgFirstContactSeconds,
             avgCleaningSeconds,
             totalApproaches,
-            slaViolationsCount,
-            hasPosData,
-            avgOrderToFoodSeconds,
-            avgBillToCloseSeconds);
+            slaViolationsCount);
     }
 
     private static (double ActualValue, string Unit) ExtractEventMetric(TableEventDto evt)
@@ -590,6 +555,14 @@ public sealed partial class PlatformController(
     public async Task<IActionResult> GetPlans(CancellationToken cancellationToken)
         => Ok(await stateStore.GetPlansAsync(cancellationToken));
 
+    [HttpGet("reports")]
+    public async Task<IActionResult> GetReports(CancellationToken cancellationToken)
+        => Ok(await stateStore.GetReportsAsync(cancellationToken));
+
+    [HttpPost("reports")]
+    public async Task<IActionResult> SaveReport([FromBody] SavedReportDto report, CancellationToken cancellationToken)
+        => Ok(await stateStore.SaveReportAsync(report, cancellationToken));
+
     [HttpPost("plans")]
     public async Task<IActionResult> SavePlan([FromBody] SavedPlanDto plan, CancellationToken cancellationToken)
         => Ok(await stateStore.SavePlanAsync(plan, cancellationToken));
@@ -641,15 +614,7 @@ public sealed partial class PlatformController(
             var forecastHistory = rawHistoryDays < 2
                 ? Array.Empty<OccupancySnapshotRecord>()
                 : raw.ToArray();
-            var projected = staticDemoRepo.ProjectLoopedSnapshotsForWindow(
-                vid,
-                targetDate.AddDays(-7),
-                targetDate.AddDays(-1),
-                offset,
-                cap,
-                tableZonesOnly.Count,
-                forecastHistory);
-            allAggregated.AddRange(AggregateVenueSnapshotsByBucket(projected, cap));
+            allAggregated.AddRange(AggregateVenueSnapshotsByBucket(forecastHistory, cap));
         }
         if (totalCapacity <= 0) totalCapacity = 24;
 

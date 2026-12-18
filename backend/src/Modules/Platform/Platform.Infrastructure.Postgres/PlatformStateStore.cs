@@ -39,6 +39,14 @@ public sealed record SavedPlanDto(
     string Venue,
     string Saved);
 
+public sealed record SavedReportDto(
+    string Id,
+    string Name,
+    string Venue,
+    string Period,
+    string Created,
+    JsonElement Sheets);
+
 public sealed record OccupancySessionDto(
     long Id,
     string TableId,
@@ -75,10 +83,7 @@ public sealed record VenueMetricsSummaryDto(
     double? AvgFirstContactSeconds,
     double? AvgCleaningSeconds,
     int TotalApproaches,
-    int SlaViolationsCount,
-    bool HasPosData,
-    double? AvgOrderToFoodSeconds,
-    double? AvgBillToCloseSeconds);
+    int SlaViolationsCount);
 
 public sealed record OccupancySnapshotRecord(
     DateTimeOffset RecordedAt,
@@ -177,6 +182,16 @@ public sealed class PlatformStateStore(IServiceScopeFactory scopeFactory, ILogge
                     saved VARCHAR(100) NOT NULL,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     UNIQUE (plan_date, venue)
+                );
+
+                CREATE TABLE IF NOT EXISTS tables.saved_reports (
+                    id VARCHAR(100) PRIMARY KEY,
+                    name VARCHAR(300) NOT NULL,
+                    venue VARCHAR(200) NOT NULL,
+                    period VARCHAR(300) NOT NULL,
+                    created VARCHAR(100) NOT NULL,
+                    sheets JSONB NOT NULL,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
 
                 CREATE TABLE IF NOT EXISTS tables.occupancy_snapshots (
@@ -424,6 +439,39 @@ public sealed class PlatformStateStore(IServiceScopeFactory scopeFactory, ILogge
                 """, [plan.Date, plan.Venue, plan.Need, plan.Peak, plan.Saved], ct);
         }
         return await GetPlansAsync(ct);
+    }
+
+    public async Task<List<SavedReportDto>> GetReportsAsync(CancellationToken ct = default)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetService<TablesDbContext>();
+        if (db is null) return [];
+        var reports = new List<SavedReportDto>();
+        await using var cmd = db.Database.GetDbConnection().CreateCommand();
+        cmd.CommandText = "SELECT id, name, venue, period, created, sheets FROM tables.saved_reports ORDER BY created_at DESC LIMIT 10";
+        if (cmd.Connection!.State != ConnectionState.Open) await cmd.Connection.OpenAsync(ct);
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+            reports.Add(new(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), JsonDocument.Parse(reader.GetString(5)).RootElement.Clone()));
+        return reports;
+    }
+
+    public async Task<List<SavedReportDto>> SaveReportAsync(SavedReportDto report, CancellationToken ct = default)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetService<TablesDbContext>();
+        if (db is null) throw new InvalidOperationException("Database is not configured.");
+        var sheetsJson = report.Sheets.GetRawText();
+        await db.Database.ExecuteSqlRawAsync("""
+            INSERT INTO tables.saved_reports (id, name, venue, period, created, sheets)
+            VALUES ({0}, {1}, {2}, {3}, {4}, {5}::jsonb)
+            ON CONFLICT (id) DO NOTHING
+            """, [report.Id, report.Name, report.Venue, report.Period, report.Created, sheetsJson], ct);
+        await db.Database.ExecuteSqlRawAsync("""
+            DELETE FROM tables.saved_reports WHERE id NOT IN
+            (SELECT id FROM tables.saved_reports ORDER BY created_at DESC LIMIT 10)
+            """, ct);
+        return await GetReportsAsync(ct);
     }
 
     public async Task<List<OccupancySessionDto>> GetOccupancySessionsAsync(

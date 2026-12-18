@@ -160,12 +160,6 @@ export function RulesForm({
                     </Badge>
                   </td>
                 </tr>
-                <tr>
-                  <td>POS: заказы и расчёты</td>
-                  <td>
-                    <Badge>API заказов готов</Badge>
-                  </td>
-                </tr>
               </tbody>
             </table>
           </div>

@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../FoodVision.Domain/FoodVision.Domain.csproj" />
+    <ProjectReference Include="../Shared/Shared.Core/Shared.Core.csproj" />
+  </ItemGroup>
+</Project>

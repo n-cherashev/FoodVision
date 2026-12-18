@@ -92,10 +92,7 @@ export function ZoneEditorDialog({
           setFrameSize({ width: frame.width, height: frame.height });
           setFrameTime(frame.time);
         } else {
-          const poster = `${import.meta.env.BASE_URL}demo/${
-            venueId === "pat" ? "sample_video_1_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
-          }`;
-          setFrameUrl(poster);
+          setFrameUrl("");
           setFrameSize({ width: 1280, height: 720 });
           setFrameTime(0);
         }

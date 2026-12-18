@@ -1,8 +1,6 @@
 using FoodVision.Api.Services;
 using FoodVision.Tables.Infrastructure.Postgres;
 using FoodVision.Tables.Application;
-using FoodVision.Orders.Infrastructure.Postgres;
-using FoodVision.Orders.Application;
 using FoodVision.Shared.Framework.Database;
 using FoodVision.Shared.Core.Abstractions;
 
@@ -10,14 +8,11 @@ var builder = WebApplication.CreateBuilder(args);
 if (!string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("FoodVision")))
 {
     builder.Services.AddTablesPostgres(builder.Configuration);
-    builder.Services.AddOrdersPostgres(builder.Configuration);
 }
 builder.Services.AddTablesApplication();
-builder.Services.AddOrdersApplication();
 builder.Services.AddHandlers(typeof(FoodVision.Tables.Application.Features.GetTableZonesHandler).Assembly);
-builder.Services.AddHandlers(typeof(FoodVision.Orders.Application.Features.OpenOrderHandler).Assembly);
+builder.Services.AddHandlers(typeof(FoodVision.Api.Application.Cameras.ListCamerasHandler).Assembly);
 builder.Services.AddSingleton<PlatformStateStore>();
-builder.Services.AddSingleton<StaticDemoRepository>();
 builder.Services.AddSingleton<RealtimeEventsHub>();
 builder.Services.AddHttpClient("notifications");
 builder.Services.AddHttpClient("ollama", client =>
@@ -38,12 +33,12 @@ builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
     .AllowAnyHeader().AllowAnyMethod()));
 
 var app = builder.Build();
+var hasDatabase = !string.IsNullOrWhiteSpace(builder.Configuration.GetConnectionString("FoodVision"));
 using (var scope = app.Services.CreateScope())
 {
     foreach (var migrator in scope.ServiceProvider.GetServices<IModuleDatabaseMigrator>())
         await migrator.MigrateAsync();
     await scope.ServiceProvider.GetRequiredService<PlatformStateStore>().EnsureInitializedAsync();
-    await scope.ServiceProvider.GetRequiredService<StaticDemoRepository>().SeedDatabaseFromStaticIfNeededAsync();
 }
 app.UseWebSockets();
 app.UseCors();

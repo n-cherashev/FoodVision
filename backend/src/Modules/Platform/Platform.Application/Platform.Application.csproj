@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../../Shared/Shared.Core/Shared.Core.csproj" />
+    <ProjectReference Include="../Platform.Infrastructure.Postgres/Platform.Infrastructure.Postgres.csproj" />
+  </ItemGroup>
+</Project>

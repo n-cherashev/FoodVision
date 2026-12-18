@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.RegularExpressions;
 using FoodVision.Tables.Infrastructure.Postgres;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -41,12 +40,6 @@ public sealed partial class AssistantService(
     {
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
-
-    [GeneratedRegex(@"\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|copy|call|do|execute|set|vacuum|comment|lock)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex ForbiddenSqlRegex();
-
-    [GeneratedRegex(@"^\s*select\b", RegexOptions.IgnoreCase)]
-    private static partial Regex StartsWithSelectRegex();
 
     private string OllamaBaseUrl =>
         (configuration["Ollama:BaseUrl"] ?? Environment.GetEnvironmentVariable("OLLAMA_BASE_URL") ?? "http://host.docker.internal:11434")
@@ -87,7 +80,6 @@ public sealed partial class AssistantService(
                 - События, SLA, уборка, задержки -> вызывай get_recent_events
                 - Загрузка зала, пик гостей, среднее время визита/подхода -> вызывай get_occupancy_metrics
                 - Нормативы и планы смен -> вызывай get_rules_and_plans
-                - Используй run_readonly_sql только для нестандартных агрегаций SELECT к таблицам схемы tables (table_session_states, table_zones, table_events, occupancy_snapshots, occupancy_sessions, staff_post_stats, shift_plans).
                 Текущий контекст пользователя: филиал='{scope}', период='{request.PeriodLabel ?? "Неделя"}' ({request.From ?? "?"} — {request.To ?? "?"}).
                 Точные названия филиалов: 'pat' — «На Патриарших», 'pok' — «На Покровке», 'all' — вся сеть.
                 """;
@@ -239,18 +231,6 @@ public sealed partial class AssistantService(
             "get_rules_and_plans",
             "Получить текущие нормативы обслуживания/уборки/персонала и сохранённые планы смен из PostgreSQL.",
             new JsonObject()),
-        MakeTool(
-            "run_readonly_sql",
-            "Выполнить безопасный SELECT-запрос к схеме tables PostgreSQL (table_session_states, table_zones, table_events, occupancy_snapshots, occupancy_sessions, staff_post_stats, shift_plans).",
-            new JsonObject
-            {
-                ["sql"] = new JsonObject
-                {
-                    ["type"] = "string",
-                    ["description"] = "SQL запрос SELECT (только чтение, до 50 строк)",
-                },
-            },
-            ["sql"]),
     };
 
     private static JsonObject MakeTool(
@@ -442,35 +422,6 @@ public sealed partial class AssistantService(
                     return (JsonSerializer.Serialize(payload, JsonOpts), "Нормативы и планы", plans.Count + 1);
                 }
 
-                case "run_readonly_sql":
-                {
-                    var sql = args["sql"]?.GetValue<string>()?.Trim() ?? "";
-                    if (!IsSafeReadOnlySql(sql, out var reason))
-                    {
-                        return (JsonSerializer.Serialize(new { error = reason }, JsonOpts), "SQL отклонён", 0);
-                    }
-                    var cleanSql = sql.TrimEnd(';');
-                    if (!cleanSql.Contains("limit", StringComparison.OrdinalIgnoreCase))
-                    {
-                        cleanSql = $"{cleanSql} LIMIT 50";
-                    }
-
-                    await using var tx = await conn.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-                    await using (var roCmd = conn.CreateCommand())
-                    {
-                        roCmd.Transaction = tx;
-                        roCmd.CommandText = "SET TRANSACTION READ ONLY; SET LOCAL search_path TO tables, public;";
-                        await roCmd.ExecuteNonQueryAsync(ct);
-                    }
-                    await using var qCmd = conn.CreateCommand();
-                    qCmd.Transaction = tx;
-                    qCmd.CommandTimeout = 5;
-                    qCmd.CommandText = cleanSql;
-                    var rows = await ReadRowsAsync(qCmd, ct, maxRows: 50);
-                    await tx.CommitAsync(ct);
-                    return (JsonSerializer.Serialize(rows, JsonOpts), "SELECT к PostgreSQL", rows.Count);
-                }
-
                 default:
                     return ("{\"error\":\"Неизвестный инструмент\"}", toolName, 0);
             }
@@ -480,42 +431,6 @@ public sealed partial class AssistantService(
             logger.LogWarning(ex, "Assistant tool {Tool} failed", toolName);
             return (JsonSerializer.Serialize(new { error = ex.Message }, JsonOpts), $"{toolName} (ошибка)", 0);
         }
-    }
-
-    private static bool IsSafeReadOnlySql(string sql, out string reason)
-    {
-        if (string.IsNullOrWhiteSpace(sql))
-        {
-            reason = "Пустой SQL";
-            return false;
-        }
-        if (sql.Contains(';'))
-        {
-            var trimmed = sql.TrimEnd(';');
-            if (trimmed.Contains(';'))
-            {
-                reason = "Запрещены множественные SQL-инструкции";
-                return false;
-            }
-        }
-        if (!StartsWithSelectRegex().IsMatch(sql))
-        {
-            reason = "Разрешены только SELECT-запросы";
-            return false;
-        }
-        if (ForbiddenSqlRegex().IsMatch(sql))
-        {
-            reason = "Обнаружены запрещённые ключевые слова изменения данных";
-            return false;
-        }
-        if (sql.Contains("pg_catalog", StringComparison.OrdinalIgnoreCase) ||
-            sql.Contains("information_schema", StringComparison.OrdinalIgnoreCase))
-        {
-            reason = "Доступ разрешён только к прикладным таблицам схемы tables";
-            return false;
-        }
-        reason = "";
-        return true;
     }
 
     private static async Task<List<Dictionary<string, object?>>> ReadRowsAsync(

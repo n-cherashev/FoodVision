@@ -1,21 +1,9 @@
 <Solution>
-  <Project Path="src/FoodVision.App/FoodVision.App.csproj" />
-  <Project Path="src/Modules/Orders/Orders.Contracts/Orders.Contracts.csproj" />
-  <Project Path="src/Modules/Orders/Orders.Domain/Orders.Domain.csproj" />
-  <Project Path="src/Modules/Orders/Orders.Application/Orders.Application.csproj" />
-  <Project Path="src/Modules/Orders/Orders.Infrastructure.Postgres/Orders.Infrastructure.Postgres.csproj" />
-  <Project Path="src/Modules/Tables/Tables.Contracts/Tables.Contracts.csproj" />
-  <Project Path="src/Modules/Tables/Tables.Domain/Tables.Domain.csproj" />
-  <Project Path="src/Modules/Tables/Tables.Application/Tables.Application.csproj" />
-  <Project Path="src/Modules/Tables/Tables.Infrastructure.Postgres/Tables.Infrastructure.Postgres.csproj" />
-  <Project Path="src/Modules/VideoAnalytics/VideoAnalytics.Contracts/VideoAnalytics.Contracts.csproj" />
-  <Project Path="src/Modules/VideoAnalytics/VideoAnalytics.Application/VideoAnalytics.Application.csproj" />
-  <Project Path="src/Modules/VideoAnalytics/VideoAnalytics.Infrastructure/VideoAnalytics.Infrastructure.csproj" />
-  <Project Path="src/Modules/VideoAnalytics/VideoAnalytics.Infrastructure.Postgres/VideoAnalytics.Infrastructure.Postgres.csproj" />
-  <Project Path="src/Modules/Benchmark/Benchmark.Contracts/Benchmark.Contracts.csproj" />
-  <Project Path="src/Modules/Benchmark/Benchmark.Application/Benchmark.Application.csproj" />
+  <Project Path="src/FoodVision.Api/FoodVision.Api.csproj" />
+  <Project Path="src/FoodVision.Application/FoodVision.Application.csproj" />
+  <Project Path="src/FoodVision.Domain/FoodVision.Domain.csproj" />
+  <Project Path="src/FoodVision.Infrastructure/FoodVision.Infrastructure.csproj" />
   <Project Path="src/Shared/Shared.Core/Shared.Core.csproj" />
   <Project Path="src/Shared/Shared.Kernel/Shared.Kernel.csproj" />
   <Project Path="src/Shared/Shared.Framework/Shared.Framework.csproj" />
-  <Project Path="tests/FoodVision.Checks/FoodVision.Checks.csproj" />
 </Solution>

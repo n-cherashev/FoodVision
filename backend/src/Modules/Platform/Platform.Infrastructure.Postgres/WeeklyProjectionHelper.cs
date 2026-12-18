@@ -18,7 +18,8 @@ public sealed record TimelinePointSample(
 
 public sealed class StaticDemoRepository(
     IServiceScopeFactory scopeFactory,
-    ILogger<StaticDemoRepository> logger)
+    ILogger<StaticDemoRepository> logger,
+    IConfiguration configuration)
 {
     private readonly object _cacheLock = new();
     private DateTime _cachedWriteTimeUtc = DateTime.MinValue;
@@ -38,6 +39,7 @@ public sealed class StaticDemoRepository(
 
     public JsonNode? GetStaticRoot()
     {
+        if (!configuration.GetValue<bool>("Demo:Enabled")) return null;
         var path = ResolveStaticJsonPath();
         if (!File.Exists(path)) return null;
         var mtime = File.GetLastWriteTimeUtc(path);
@@ -65,7 +67,7 @@ public sealed class StaticDemoRepository(
 
     public IReadOnlyList<TimelinePointSample> GetTimeline(string venueId)
     {
-        GetStaticRoot();
+        if (GetStaticRoot() is null) return [];
         lock (_cacheLock)
         {
             return _cachedTimelines.TryGetValue(venueId, out var list) ? list : [];

@@ -106,7 +106,6 @@ export interface TableEntity {
   occupancySeconds: number | null;
   firstContactSeconds: number | null;
   videoFreshness?: string;
-  ordersFreshness?: string;
   timeline: TableTimelineStep[];
 }
 
@@ -351,9 +350,6 @@ export interface VenueMetricsSummary {
   avgCleaningSeconds: number | null;
   totalApproaches: number;
   slaViolationsCount: number;
-  hasPosData: boolean;
-  avgOrderToFoodSeconds: number | null;
-  avgBillToCloseSeconds: number | null;
 }
 
 export interface OccupancySessionItem {

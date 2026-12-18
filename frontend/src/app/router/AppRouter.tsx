@@ -1,4 +1,5 @@
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import type { ReactNode } from "react";
 import { AppLayout } from "@/widgets/app-shell/AppLayout";
 import { LoginPage } from "@/pages/LoginPage";
 import { HomePage } from "@/pages/HomePage";
@@ -10,7 +11,12 @@ import { EventsPage } from "@/pages/EventsPage";
 import { ReportsPage } from "@/pages/ReportsPage";
 import { ForecastPage } from "@/pages/ForecastPage";
 import { SettingsPage } from "@/pages/SettingsPage";
-import { LEGACY_ROUTE_REDIRECTS, ROUTE_PATHS, type AppRoutePage } from "@/app/router/routes";
+import {
+  APP_ROUTES,
+  LEGACY_ROUTE_REDIRECTS,
+  ROUTE_PATHS,
+  type AppRoutePage,
+} from "@/app/router/routes";
 
 function LegacyRedirect({ to }: { to: AppRoutePage }) {
   const { search } = useLocation();
@@ -18,22 +24,28 @@ function LegacyRedirect({ to }: { to: AppRoutePage }) {
 }
 
 export function AppRouter() {
+  const pages: Record<AppRoutePage, ReactNode> = {
+    home: <HomePage />,
+    monitoring: <MonitoringCamerasPage />,
+    service: <ServicePage />,
+    occupancy: <OccupancyPage />,
+    staff: <StaffPage />,
+    events: <EventsPage />,
+    reports: <ReportsPage />,
+    forecast: <ForecastPage />,
+    settings: <SettingsPage />,
+  };
+
   return (
     <Routes>
       <Route path="/login" element={<LoginPage />} />
       <Route element={<AppLayout />}>
-        <Route path="/home" element={<HomePage />} />
-        <Route path="/monitoring" element={<MonitoringCamerasPage />} />
-        <Route path="/monitoring/service" element={<ServicePage />} />
-        <Route path="/monitoring/occupancy" element={<OccupancyPage />} />
-        <Route path="/monitoring/staff" element={<StaffPage />} />
+        {APP_ROUTES.map(({ page, path }) => (
+          <Route key={page} path={path} element={pages[page]} />
+        ))}
         {Object.entries(LEGACY_ROUTE_REDIRECTS).map(([path, target]) => (
           <Route key={path} path={path} element={<LegacyRedirect to={target} />} />
         ))}
-        <Route path="/events" element={<EventsPage />} />
-        <Route path="/reports" element={<ReportsPage />} />
-        <Route path="/forecast" element={<ForecastPage />} />
-        <Route path="/settings" element={<SettingsPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/home" replace />} />
     </Routes>

@@ -11,7 +11,7 @@ import type {
   TableEntity,
   VenueScope,
 } from "@/shared/api/contracts";
-import { exportExcelReportRemote, IS_STATIC_MODE } from "@/shared/api/backendClient";
+import { exportExcelReportRemote } from "@/shared/api/backendClient";
 import { triggerBlobDownload, triggerWorkbookDownload, type XlsxSheet } from "@/shared/lib/xlsx";
 import { getVenueName, MODULES } from "@/shared/mocks/directory";
 import { getTableStateLabel } from "@/entities/table/model";
@@ -337,35 +337,13 @@ export function createAndDownloadReport(input: BuildReportInput): SavedReport {
     sheets,
   };
 
-  const usePrebuiltStyled = input.module === "all" && input.withMetrics && input.withEvents;
-  if (usePrebuiltStyled) {
-    const staticReportUrl = `${import.meta.env.BASE_URL}demo/reports/Restovision_${input.scope}.xlsx`;
-    void fetch(staticReportUrl)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.blob();
-      })
-      .then((blob) => {
-        triggerBlobDownload(blob, name);
-      })
-      .catch(() => {
-        triggerWorkbookDownload(sheets, name);
-      });
-    return report;
-  }
-
-  if (IS_STATIC_MODE) {
-    triggerWorkbookDownload(sheets, name);
-    return report;
-  }
-
   const payload = buildBackendReportPayload(input);
   void exportExcelReportRemote(payload)
     .then((blob) => {
       triggerBlobDownload(blob, name);
     })
-    .catch(() => {
-      triggerWorkbookDownload(sheets, name);
+    .catch((error: unknown) => {
+      window.alert(error instanceof Error ? error.message : "Не удалось сформировать отчёт на сервере");
     });
 
   return report;

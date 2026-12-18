@@ -12,29 +12,32 @@ export type AppRoutePage =
   | "forecast"
   | "settings";
 
-export const ROUTE_PATHS: Record<AppRoutePage, string> = {
-  home: "/home",
-  monitoring: "/monitoring",
-  service: "/monitoring/service",
-  occupancy: "/monitoring/occupancy",
-  staff: "/monitoring/staff",
-  events: "/events",
-  reports: "/reports",
-  forecast: "/forecast",
-  settings: "/settings",
-};
+export interface AppRouteDefinition {
+  page: AppRoutePage;
+  path: string;
+  title: string;
+}
 
-export const PAGE_TITLES: Record<AppRoutePage, string> = {
-  home: "Дашборд",
-  monitoring: "Мониторинг",
-  service: "Статус столов",
-  occupancy: "Загрузка зала",
-  staff: "Работа персонала",
-  events: "События",
-  reports: "Отчёты",
-  forecast: "Планирование смен",
-  settings: "Настройки",
-};
+/** The application route catalogue. Paths and page metadata have one source of truth. */
+export const APP_ROUTES: readonly AppRouteDefinition[] = [
+  { page: "home", path: "/home", title: "Дашборд" },
+  { page: "monitoring", path: "/monitoring", title: "Мониторинг" },
+  { page: "service", path: "/monitoring/service", title: "Статус столов" },
+  { page: "occupancy", path: "/monitoring/occupancy", title: "Загрузка зала" },
+  { page: "staff", path: "/monitoring/staff", title: "Работа персонала" },
+  { page: "events", path: "/events", title: "События" },
+  { page: "reports", path: "/reports", title: "Отчёты" },
+  { page: "forecast", path: "/forecast", title: "Планирование смен" },
+  { page: "settings", path: "/settings", title: "Настройки" },
+];
+
+export const ROUTE_PATHS = Object.fromEntries(
+  APP_ROUTES.map(({ page, path }) => [page, path])
+) as Record<AppRoutePage, string>;
+
+export const PAGE_TITLES = Object.fromEntries(
+  APP_ROUTES.map(({ page, title }) => [page, title])
+) as Record<AppRoutePage, string>;
 
 /** Pages that belong to the "Мониторинг" section and share its tab menu. */
 export const MONITORING_PAGES: AppRoutePage[] = ["service", "occupancy", "staff"];
@@ -49,10 +52,7 @@ export const LEGACY_ROUTE_REDIRECTS: Record<string, AppRoutePage> = {
 
 export function resolvePageFromPathname(pathname: string): AppRoutePage {
   const clean = pathname.replace(/\/+$/, "") || "/";
-  for (const [page, path] of Object.entries(ROUTE_PATHS) as [AppRoutePage, string][]) {
-    if (path === clean) return page;
-  }
-  return "home";
+  return APP_ROUTES.find(({ path }) => path === clean)?.page ?? "home";
 }
 
 export function buildRouteTarget(

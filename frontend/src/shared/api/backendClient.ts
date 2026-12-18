@@ -11,6 +11,7 @@ import type {
   PeriodPreset,
   PhysicalTableState,
   RulesConfig,
+  SavedReport,
   SavedPlan,
   ShiftForecastResponse,
   StaffPostSummary,
@@ -34,14 +35,11 @@ export interface BackendTableSessionStateDto {
   hasPeople: boolean;
   peopleCount: number;
   hasBelongings: boolean;
-  hasOpenOrders: boolean;
   isOccupied: boolean;
   cleaningStatus: string;
   videoFreshness: string;
-  ordersFreshness: string;
   lastVideoPositionSeconds: number | null;
   lastVideoObservationTime: string | null;
-  lastOrderUpdateTime: string | null;
   wasUsedInSession: boolean;
   version: number;
   updatedAt: string;
@@ -180,6 +178,8 @@ export interface BackendOverviewDto {
   };
 }
 
+// Retained only for backwards-compatible type exports while consumers are moved
+// to persisted API responses. No local timeline is loaded or projected at runtime.
 export interface StaticTimelinePoint {
   time: number;
   seated_guests: number;
@@ -190,6 +190,7 @@ export interface StaticTimelinePoint {
   staff_posts?: BackendVenueOverviewDto["staffPosts"];
 }
 
+/** @deprecated Static payloads are no longer loaded by the application. */
 export interface StaticPlatformPayload {
   generatedAt: string;
   overview: BackendOverviewDto;
@@ -197,32 +198,15 @@ export interface StaticPlatformPayload {
   timelines?: Partial<Record<VenueId, StaticTimelinePoint[]>>;
 }
 
-export const IS_STATIC_MODE = import.meta.env.VITE_STATIC_MODE === "true";
-
-let staticPayloadPromise: Promise<StaticPlatformPayload> | null = null;
+export const IS_STATIC_MODE = false;
 
 export async function loadStaticPlatformData(): Promise<StaticPlatformPayload> {
-  if (!staticPayloadPromise) {
-    const url = `${import.meta.env.BASE_URL}demo/static-platform-data.json`;
-    staticPayloadPromise = fetch(url)
-      .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<StaticPlatformPayload>;
-      })
-      .catch((err) => {
-        staticPayloadPromise = null;
-        throw err;
-      });
-  }
-  return staticPayloadPromise;
+  throw new Error("Static platform data is no longer supported.");
 }
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? "").replace(/\/$/, "");
 
 export function apiUrl(path: string): string {
-  if (path.startsWith("demo/")) {
-    return `${import.meta.env.BASE_URL}${path}`;
-  }
   return `${API_BASE}${path}`;
 }
 
@@ -276,16 +260,7 @@ export async function fetchPlatformOverview(params?: {
 }
 
 export async function fetchTableZones(venueId: string): Promise<TableZoneDto[]> {
-  if (IS_STATIC_MODE) {
-    const data = await loadStaticPlatformData();
-    return data.overview.venues.find((v) => v.id === venueId)?.zones ?? [];
-  }
-  try {
-    return await requestJson<TableZoneDto[]>(`/api/tables/zones?restaurantId=${encodeURIComponent(venueId)}`);
-  } catch {
-    const data = await loadStaticPlatformData();
-    return data.overview.venues.find((v) => v.id === venueId)?.zones ?? [];
-  }
+  return requestJson<TableZoneDto[]>(`/api/tables/zones?restaurantId=${encodeURIComponent(venueId)}`);
 }
 
 export async function saveTableZones(venueId: string, zones: TableZoneDto[]): Promise<TableZoneDto[]> {
@@ -417,6 +392,17 @@ export async function savePlanRemote(plan: SavedPlan): Promise<SavedPlan[]> {
   return requestJson<SavedPlan[]>("/api/platform/plans", {
     method: "POST",
     body: JSON.stringify(plan),
+  });
+}
+
+export async function fetchReportsRemote(): Promise<SavedReport[]> {
+  return requestJson<SavedReport[]>("/api/platform/reports");
+}
+
+export async function saveReportRemote(report: SavedReport): Promise<SavedReport[]> {
+  return requestJson<SavedReport[]>("/api/platform/reports", {
+    method: "POST",
+    body: JSON.stringify(report),
   });
 }
 
@@ -588,14 +574,7 @@ export async function fetchShiftForecast(params: {
     min: String(params.min),
     tzOffsetMinutes: String(-new Date().getTimezoneOffset()),
   });
-  try {
-    return await requestJson<ShiftForecastResponse>(`/api/platform/forecast?${qs.toString()}`);
-  } catch {
-    const staticData = await loadStaticPlatformData();
-    const base = staticData.forecasts?.[params.restaurant] ?? staticData.forecasts?.all;
-    if (base) return computeStaticForecast(base, params);
-    throw new Error("Нет связи с сервером прогноза");
-  }
+  return requestJson<ShiftForecastResponse>(`/api/platform/forecast?${qs.toString()}`);
 }
 
 export async function upsertCameraRemote(payload: {
@@ -1050,9 +1029,6 @@ const EMPTY_SUMMARY: VenueMetricsSummary = {
   avgCleaningSeconds: null,
   totalApproaches: 0,
   slaViolationsCount: 0,
-  hasPosData: false,
-  avgOrderToFoodSeconds: null,
-  avgBillToCloseSeconds: null,
 };
 
 export function aggregateHourlyOccupancy(
@@ -1397,7 +1373,6 @@ export function mapOverviewToFrontendState(
           occupancySeconds: occSec,
           firstContactSeconds: firstContactSec,
           videoFreshness: persisted?.videoFreshness,
-          ordersFreshness: persisted?.ordersFreshness,
           timeline,
         };
       });
@@ -1566,20 +1541,6 @@ export function mapOverviewToFrontendState(
             10
           : 0;
 
-    const staticSourceFile =
-      v.id === "pat" ? "sample_video_1.mp4" : "cctv_restaurant_demo.mp4";
-    const staticProcessedFile =
-      v.id === "pat"
-        ? "sample_video_1_processed.mp4"
-        : "cctv_restaurant_demo_processed.mp4";
-    const staticPreviewFile =
-      v.id === "pat"
-        ? "sample_video_1_preview.mp4"
-        : "cctv_restaurant_demo_preview.mp4";
-    const staticSourceUrl = `${import.meta.env.BASE_URL}demo/${staticSourceFile}`;
-    const staticProcessedUrl = `${import.meta.env.BASE_URL}demo/${staticProcessedFile}`;
-    const staticPreviewUrl = `${import.meta.env.BASE_URL}demo/${staticPreviewFile}`;
-
     const venueStaffPosts = staffPosts.filter((p) => p.venue === v.id);
 
     scenariosByVenue[v.id] = {
@@ -1593,9 +1554,9 @@ export function mapOverviewToFrontendState(
         staticMode && v.camera.durationSeconds
           ? Math.min(18, Math.max(0, v.camera.durationSeconds * 0.4))
           : v.camera.videoTime || 0,
-      sourceUrl: staticMode ? staticSourceUrl : getCameraVideoUrl(v.id, v.camera.id),
-      processedUrl: staticProcessedUrl,
-      previewUrl: staticPreviewUrl,
+      sourceUrl: getCameraVideoUrl(v.id, v.camera.id),
+      processedUrl: getCameraVideoUrl(v.id, v.camera.id),
+      previewUrl: undefined,
       streamUrl: staticMode ? "" : getCameraStreamUrl(v.id, v.camera.id, "video"),
       cameraStatus: v.camera.status,
       zonesCount: v.zones.length,
@@ -1604,10 +1565,7 @@ export function mapOverviewToFrontendState(
       dataFreshness: v.camera.dataFreshness ?? "NoData",
       qualityStatus: v.camera.qualityStatus ?? "unknown",
       qualityIssues: v.camera.qualityIssues ?? [],
-      posterUrl:
-        v.id === "pat"
-          ? `${import.meta.env.BASE_URL}demo/sample_video_1_poster.jpg`
-          : `${import.meta.env.BASE_URL}demo/cctv_restaurant_demo_poster.jpg`,
+      posterUrl: "",
       totalSeats,
       evaluateAt: (timeSeconds) => {
         if (!isLive && venueTimeline.length > 0) {

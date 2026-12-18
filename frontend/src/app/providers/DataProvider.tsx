@@ -33,6 +33,7 @@ import {
   IS_STATIC_MODE,
   confirmTableCleaning,
   fetchPlatformOverview,
+  fetchReportsRemote,
   getCameraStreamUrl,
   getCameraVideoUrl,
   getEventsWsUrl,
@@ -41,6 +42,7 @@ import {
   mapOverviewToFrontendState,
   resetRulesRemote,
   savePlanRemote,
+  saveReportRemote,
   saveReviewRemote,
   saveRulesRemote,
   startCameraObservation,
@@ -129,9 +131,6 @@ const EMPTY_SUMMARY: VenueMetricsSummary = {
   avgCleaningSeconds: null,
   totalApproaches: 0,
   slaViolationsCount: 0,
-  hasPosData: false,
-  avgOrderToFoodSeconds: null,
-  avgBillToCloseSeconds: null,
 };
 
 function makeFallbackScenario(venueId: VenueId): VideoScenario {
@@ -148,16 +147,12 @@ function makeFallbackScenario(venueId: VenueId): VideoScenario {
     defaultPreviewSeconds: 0,
     sourceUrl: getCameraVideoUrl(venueId, "hall-01"),
     processedUrl: getCameraVideoUrl(venueId, "hall-01"),
-    previewUrl: `${import.meta.env.BASE_URL}demo/${
-      isPat ? "sample_video_1_preview.mp4" : "cctv_restaurant_demo_preview.mp4"
-    }`,
+    previewUrl: undefined,
     streamUrl: getCameraStreamUrl(venueId, "hall-01", "video"),
     cameraStatus: "idle",
     zonesCount: 0,
     videoTime: 0,
-    posterUrl: `${import.meta.env.BASE_URL}demo/${
-      isPat ? "sample_video_1_poster.jpg" : "cctv_restaurant_demo_poster.jpg"
-    }`,
+    posterUrl: "",
     totalSeats: 0,
     evaluateAt: () => ({
       tables: [],
@@ -186,11 +181,12 @@ export function DataProvider({
   const [rules, setRules] = useState<RulesConfig>(() => dataSource.getDefaultRules());
   const [reviews, setReviews] = useState<Record<string, EventReview>>({});
   const [plans, setPlans] = useState<SavedPlan[]>([]);
-  const [reports, setReports] = useState<SavedReport[]>(() => dataSource.getReports());
+  const [reports, setReports] = useState<SavedReport[]>([]);
 
   const [overview, setOverview] = useState<BackendOverviewDto | null>(null);
+  const staticMode = false;
+  const [, setStaticMode] = useState(false);
   const [timelines, setTimelines] = useState<StaticPlatformPayload["timelines"]>(undefined);
-  const [staticMode, setStaticMode] = useState(IS_STATIC_MODE);
   const [backendConnected, setBackendConnected] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => {
@@ -295,15 +291,11 @@ export function DataProvider({
         to: toParam,
       });
       setOverview(next);
-      // Keep precomputed video timelines available for offline/idle video scrubbing (e.g. StaffPage).
-      loadStaticPlatformData()
-        .then((payload) => setTimelines(payload.timelines))
-        .catch(() => setTimelines(undefined));
       setRules(next.rules);
       setReviews(next.reviews);
       setPlans(next.plans);
+      fetchReportsRemote().then(setReports).catch(() => setReports([]));
       setBackendConnected(true);
-      setStaticMode(false);
       setBackendError(null);
 
       setVideoTimes((prev) => {
@@ -316,12 +308,8 @@ export function DataProvider({
         return updated;
       });
     } catch (err) {
-      try {
-        await applyStatic();
-      } catch {
-        setBackendConnected(false);
-        setBackendError(err instanceof Error ? err.message : "Нет связи с backend");
-      }
+      setBackendConnected(false);
+      setBackendError(err instanceof Error ? err.message : "Нет связи с backend");
     }
   }, [dataSource, fromParam, period, toParam]);
 
@@ -682,11 +670,14 @@ export function DataProvider({
 
   const saveReport = useCallback(
     (report: SavedReport) => {
-      const next = dataSource.saveReport(report);
-      setReports(next);
-      showToast("Excel-файл сформирован и передан на скачивание");
+      if (staticMode) {
+        setReports(dataSource.saveReport(report));
+        showToast("Отчёт сохранён локально в демо-режиме");
+        return;
+      }
+      void saveReportRemote(report).then(setReports).catch(() => showToast("Не удалось сохранить отчёт на сервере"));
     },
-    [dataSource, showToast]
+    [dataSource, showToast, staticMode]
   );
 
   const value = useMemo<DataContextValue>(
